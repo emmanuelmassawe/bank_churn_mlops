@@ -99,7 +99,20 @@ jobs:
           pip list --format=columns | grep -Ei 'pytest|pandas|numpy|scikit|mlflow|fastapi|evidently' || true
           git log -1 --oneline
       - name: Schema is the single source of truth
-        run: pytest tests/unit/test_schema.py tests/integration/test_api_v1.py -rA
+        # Redirect to a file and copy it into the job summary: the run log is not
+        # always retrievable from the API, but the summary always is.
+        run: |
+          set +e
+          pytest tests/unit/test_schema.py tests/integration/test_api_v1.py -rA > /tmp/contracts.txt 2>&1
+          rc=$?
+          {
+            echo "### contracts: exit $rc"
+            echo '```'
+            tail -60 /tmp/contracts.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/contracts.txt
+          exit $rc
       - name: Legacy aliases still work
         run: pytest tests/test_api.py -rA
       - name: Manifests stay consistent with the code
