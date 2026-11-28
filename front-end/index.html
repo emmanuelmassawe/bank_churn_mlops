@@ -1120,9 +1120,23 @@
       /* ─── API config ─────────────────────────── */
       // Same-origin by default. Override when the frontend is served
       // separately from the API (e.g. set to your Render URL).
+      // Same-origin works when FastAPI serves this page at /ui/. On a static
+      // host (Vercel) there is no same-origin API, so the browser gets a 404
+      // from the static site itself — which is exactly what happened. The empty
+      // string is therefore only right for file:// and for a host that actually
+      // proxies the API; a bare static deploy must set CHURN_API_BASE_URL.
       const API_BASE_URL =
         window.CHURN_API_BASE_URL ??
         (location.protocol === "file:" ? "http://localhost:8000" : "");
+
+      // A same-origin fetch that returns 404 came from the static host, not the
+      // API. Say so plainly instead of reporting "HTTP 404".
+      const CONFIG_HINT = API_BASE_URL
+        ? null
+        : "No API is configured for this page. This looks like a static deploy " +
+          "(for example Vercel) with no backend attached. Set " +
+          "window.CHURN_API_BASE_URL in a <script> before this one, or serve " +
+          "the app from FastAPI at /ui/, which bundles this page with the API.";
 
       /* ─── Form Submit ────────────────────────── */
       document
@@ -1164,8 +1178,9 @@
           };
 
           let verdict;
+          let res = null;   // declared here so the catch block can inspect it
           try {
-            const res = await fetch(`${API_BASE_URL}/predict`, {
+            res = await fetch(`${API_BASE_URL}/predict`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ data: [payload] }),
@@ -1183,13 +1198,23 @@
             verdict = {
               source: "model",
               prediction: first.prediction,
-              // The API returns a class label, not a probability.
-              churn_probability: first.prediction === 1 ? 0.7 : 0.3,
+              // The API *does* return the probability, as `probability`. This
+              // used to be invented from the class label (0.7 / 0.3), which
+              // discarded the model's actual confidence — the whole point of a
+              // risk score. Fall back only if an older API omitted it.
+              churn_probability:
+                typeof first.probability === "number"
+                  ? first.probability
+                  : first.prediction === 1
+                    ? 0.7
+                    : 0.3,
             };
           } catch (error) {
             // Surface real errors instead of silently faking a prediction.
             console.error("Prediction failed:", error);
-            verdict = { source: "error", message: error.message };
+            let message = error.message;
+            if (res && res.status === 404 && CONFIG_HINT) message = CONFIG_HINT;
+            verdict = { source: "error", message };
           } finally {
             btn.disabled = false;
             btn.innerHTML = `<i class="fas fa-brain"></i> Predict Churn Risk`;

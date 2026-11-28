@@ -860,3 +860,89 @@ ct.yml on the runner   success (14 steps, incl. Assert + Prune)
 pytest                 275 passed
 ruff                   All checks passed!
 ```
+
+---
+
+## Phase 15 — the Vercel URL is a UI with no API behind it
+
+Reported from the deployed form:
+
+```
+Prediction Unavailable
+HTTP 404: The API could not be reached at https://bank-churn-mlops-beryl.vercel.app
+```
+
+The site was **up** — it served the form correctly. The 404 came from Vercel
+itself.
+
+### Cause
+
+The page defaults to a same-origin API:
+
+```js
+const API_BASE_URL = window.CHURN_API_BASE_URL ?? (file: ? localhost : "");
+```
+
+That is right when FastAPI serves the page at `/ui/`. On a static host it means
+`POST https://…vercel.app/predict`, which Vercel answers with its own 404. No
+FastAPI process was ever involved, so "make sure the server is running" pointed
+at a server that was never deployed.
+
+### Two real defects found while tracing it
+
+**1. The UI discarded the model's probability.** The API sends `probability`:
+
+```json
+{"prediction": 0, "probability": 0.29857, "model_version": "1"}
+```
+
+The UI read `first.churn_probability` — a field that does not exist — and fell
+through to `first.prediction === 1 ? 0.7 : 0.3`. **Every risk score shown was
+invented.** A churn risk of "30.0%" was really 29.857%.
+
+Verified against a live API on a trained registry:
+
+```
+raw API probability:   0.29857
+UI displayed before:   0.3        (invented from the class label)
+UI displayed now:      0.29857    (read from the response)
+```
+
+**2. `const res` was not in scope in the `catch`.** The error box could not
+inspect the HTTP status, so it could not tell a 404-from-the-static-host from a
+genuine API error.
+
+### What the UI says now
+
+A 404 from a same-origin fetch is explained in plain words instead of relaying
+`HTTP 404`:
+
+> No API is configured for this page. This looks like a static deploy with no
+> backend attached. Set `window.CHURN_API_BASE_URL`, or serve the app from
+> FastAPI at `/ui/`.
+
+### Why the API is not on Vercel
+
+It would **fit** — the serving path needs 238.5 MB measured (fastapi, pydantic,
+pandas, numpy, scikit-learn, scipy, mlflow) against Vercel's documented 500 MB
+limit for Python functions. Size was not the blocker. The blocker is the model:
+`mlflow.db` is gitignored and empty, and a function instance cannot carry the
+547 MB of `mlruns/` artifacts, so `/readyz` would answer 503 forever.
+
+So the split is explicit and encoded in `vercel.json`: Vercel serves
+`front-end/` as static files and runs nothing.
+
+### Verified
+
+```
+FastAPI at /ui/         GET /ui/  -> 200   (same-origin /predict works)
+live prediction         prediction 1, probability 0.618062, "🚨 Will Churn"
+UI value against API    0.29857 == 0.29857
+node --check on the inline script   OK
+pytest                  284 passed
+```
+
+The Vercel side itself cannot be re-verified from here — `vercel.com` is outside
+this sandbox's network allowlist (`curl` returns 000 while `github.com` returns
+200). The page was inspected through the fetch tool, which is how the form was
+confirmed to load while `/predict` was not reachable.
