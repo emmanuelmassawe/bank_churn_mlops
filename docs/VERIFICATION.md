@@ -1105,3 +1105,61 @@ action, so the fix is committed and the steps are in `docs/RENDER_DEPLOY.md`, bu
 the running service still has the old configuration until it is re-applied. The
 container-level behaviour is covered by `tests/unit/test_render_deploy.py`, which
 checks the intent statically — not by a live redeploy.
+
+---
+
+## Phase 18 — the dashboard variable survived the blueprint
+
+```
+Prediction Unavailable
+HTTP 503: The API could not be reached at https://bank-churn-mlops-2jk5.onrender.com
+Check that it is running and that it allows this origin.
+```
+
+Two things in that message were wrong, and both are informative.
+
+### The API *was* reachable
+
+It answered 503 with a body. "Check that it is running" sent the user to restart
+a process that was already serving. A 503 from this API means the opposite of
+unreachable: it is up, and it has no model.
+
+### The DagsHub variable was still in place
+
+`/version` reported `git_sha: 7a41ea7` — which contains `render.yaml` — yet
+`/health` still said:
+
+```
+registered-models/alias failed with error code 401 != 200
+```
+
+So `MLFLOW_TRACKING_URI` was still the DagsHub URL. **A Blueprint that adds an
+environment variable does not remove one the service already has.** The dashboard
+value predated the blueprint and survived the apply, so every request kept
+failing against DagsHub.
+
+### Fixes
+
+1. `render.yaml` sets `sync: false` on `MLFLOW_TRACKING_URI`, so Render surfaces
+   the value in its sync prompt instead of quietly keeping the old one. It still
+   cannot unset a dashboard variable, so `docs/RENDER_DEPLOY.md` gained the
+   two-click reset — that is the step only the account owner can do.
+2. `_explain_load_failure()` turns a 401 into a message naming both fixes, with
+   the original error preserved. That string is what `/health`, `/readyz` and the
+   UI all display, so it has to carry the next step rather than the raw body.
+3. The UI distinguishes a 503 from an unreachable API, and links to `/health`.
+   The verdict carries the HTTP status so the two branches cannot be confused.
+
+### Verified
+
+```
+_explain_load_failure(real 401)   names MLFLOW_TRACKING_USERNAME and the sqlite path
+_explain_load_failure(no URI)     its own message, its own fix
+jsdom, 503                        "…is running but has no model loaded… Open /health"
+jsdom, status 0                   still "The API could not be reached at …"
+pytest                            306 passed
+```
+
+**NOT VERIFIED**: the redeploy. The variable has to be changed in the Render
+dashboard; the blueprint cannot do it. Until then the service will keep reporting
+the DagsHub 401 — correctly, and now with the fix in the message.
