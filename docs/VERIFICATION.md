@@ -226,3 +226,65 @@ RFC 7807, `Retry-After`, headers, admin auth, metrics, OpenAPI surface).
 The original 12 tests still pass untouched in intent; they were rewired to the
 new dependency-injected registry because the old module-level `app.model` global
 no longer exists.
+
+---
+
+## Phase 3 — Drift detection (Evidently 0.7.23)
+
+### Demo results (MEASURED) — the brief's acceptance criterion
+
+Fresh SQLite log per mode, champion scored by the real model:
+
+```
+$ python scripts/simulate_drift.py --mode none      && python -m src.cli monitor
+  "trigger": false,  "reason": "no actionable drift detected",  "data_drift_share": 0.0
+
+$ python scripts/simulate_drift.py --mode covariate && python -m src.cli monitor
+  "trigger": true,   "reason": "data drift: share 0.44 >= 0.30",
+  "data_drift_share": 0.4444, drifted = [Age, Balance, EstimatedSalary, Geography]
+
+$ (concept: labels inverted for 80% of rows, inputs untouched)
+  "trigger": true,   "severity": "high",
+  "reason": "concept drift: live performance dropped beyond threshold",
+  "data_drift_share": 0.0,  "recall": 0.178  (baseline 0.384)
+```
+
+**This is the key result of the phase.** Concept drift was detected with
+**data drift at 0.000** — the input distribution had not moved at all. Only the
+labelled-recall monitor caught it, which is exactly why `should_retrain` treats
+performance drop as the highest-severity signal.
+
+### Three real defects found by running the demo
+
+| Defect | How it showed up | Fix |
+|---|---|---|
+| **p-value tests false-alarm** | `--mode none` triggered with share **0.44** on undrifted data | switched to PSI (numeric) + Jensen-Shannon (categorical); same data then gave **0.00** (ADR-002) |
+| **`PyFuncModel` has no `predict_proba`** | every `/v1/predict` returned `"probability": 0.0`; canary comparison and prediction drift were meaningless | unwrap with `get_raw_model()` (ADR-001); reference probabilities now mean 0.350, max 0.874 |
+| **categoricals inferred as numeric** | `Geography`/`Card Type` drift invisible (`_is_drifted` never fired) | declare `DataDefinition(categorical_columns=...)` (ADR-002) |
+
+A fourth bug was in my own parser: I first assumed "score < threshold means
+drifted" for every test. That is only true for p-value tests and inverted the
+monitor for PSI. `_is_drifted()` now inspects the test name.
+
+### Test suite (MEASURED)
+
+```
+$ pytest tests
+127 passed, 3 warnings in 19.66s
+$ ruff check src api scripts tests ; ruff format --check
+All checks passed! / all files formatted
+```
+
+Phase 3 added 30 tests: `tests/unit/test_drift.py` (16 — no-drift precision
+asserting `drifted_columns == []`, single-column shifts, categorical drift,
+undersized-window skip, PSI math, concept drift on recall/AUC fall, absolute vs
+relative drop) and `tests/unit/test_decision.py` (15 — every `should_retrain`
+branch: signal priority, severity, cooldown, its expiry, daily cap and boundary,
+signal reporting, serialisation).
+
+### Cost controls implemented
+
+- Drift is computed on a **window** (`DRIFT_WINDOW_ROWS`, default 5,000), not on
+  every request.
+- The full HTML report is written **only when an alert fires**; JSON always.
+- `MIN_WINDOW_SIZE` prevents computing an expensive report on a tiny window.
