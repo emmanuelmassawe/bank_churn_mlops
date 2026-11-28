@@ -99,27 +99,25 @@ jobs:
           pip list --format=columns | grep -Ei 'pytest|pandas|numpy|scikit|mlflow|fastapi|evidently' || true
           git log -1 --oneline
       - name: Schema is the single source of truth
-        # Redirect to a file and copy it into the job summary: the run log is not
-        # always retrievable from the API, but the summary always is.
+        # Errors are echoed with ::error:: so they surface as an annotation. The
+        # annotation API is the one channel that always works here, and a bare
+        # exit code 2 with no message has cost several CI cycles.
         run: |
           set +e
           pytest tests/unit/test_schema.py tests/integration/test_api_v1.py -rA > /tmp/contracts.txt 2>&1
           rc=$?
-          {
-            echo "### contracts: exit $rc"
-            echo '```'
-            tail -60 /tmp/contracts.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/contracts.txt
+          if [ $rc -ne 0 ]; then
+            # Emit a bounded, single-line error the annotation API can carry.
+            grep -E "^(FAILED|ERROR|E  )" /tmp/contracts.txt | head -8 | while IFS= read -r line; do
+              echo "::error title=contracts::$line"
+            done
+            tail -3 /tmp/contracts.txt | while IFS= read -r line; do
+              echo "::error title=contracts-tail::$line"
+            done
+          fi
           exit $rc
 
-      - name: Upload the contracts output
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: contracts-output
-          path: /tmp/contracts.txt
       - name: Legacy aliases still work
         run: pytest tests/test_api.py -rA
       - name: Manifests stay consistent with the code
