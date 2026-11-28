@@ -12,8 +12,14 @@ services:
         value: 8000
       - key: WEB_CONCURRENCY
         value: 1
+      # `sync: false` stops the blueprint from overwriting whatever is already
+      # set in the dashboard, and shows the variable in Render's sync prompt so a
+      # deploy cannot quietly keep a stale value. This is what left DagsHub
+      # configured after the blueprint was applied: the service already had
+      # MLFLOW_TRACKING_URI, and the 401 said so on every request.
       - key: MLFLOW_TRACKING_URI
         value: sqlite:////data/mlflow.db
+        sync: false
       - key: SQLITE_PATH
         value: /data/monitoring/predictions.db
       - key: DATA_PATH

@@ -92,9 +92,45 @@ def load_models() -> bool:
         registry.champion = None
         registry.champion_version = None
         registry.warm = False
-        registry.load_error = str(exc)
-        logger.warning("model not loaded: %s", exc)
+        registry.load_error = _explain_load_failure(exc)
+        logger.warning("model not loaded: %s", registry.load_error)
         return False
+
+
+def _explain_load_failure(exc: BaseException) -> str:
+    """Turn a registry failure into something an operator can act on.
+
+    A bare 401 from a tracking host is the most common way this deploy breaks,
+    and the raw message names neither the cause (the tracking URI points at a
+    remote server) nor the fix. /readyz and /health both surface this string, and
+    it is what the UI shows the user, so it has to carry the next step.
+    """
+    message = str(exc)
+    lowered = message.lower()
+
+    if "401" in message or "unauthorized" in lowered or "authentication" in lowered:
+        uri = os.getenv("MLFLOW_TRACKING_URI", "")
+        host = "the configured tracking server"
+        if "dagshub" in uri.lower():
+            host = "DagsHub"
+        return (
+            f"{host} rejected the credentials (401) while reading the champion "
+            "alias. Either set MLFLOW_TRACKING_USERNAME and "
+            "MLFLOW_TRACKING_PASSWORD for that server, or point "
+            "MLFLOW_TRACKING_URI at a local registry "
+            "(sqlite:////data/mlflow.db) and let the container train a first "
+            "champion on boot. Original error: " + message
+        )
+
+    if not os.getenv("MLFLOW_TRACKING_URI"):
+        return (
+            "MLFLOW_TRACKING_URI is not set, so no registry was contacted. Set it "
+            "to sqlite:////data/mlflow.db to use a local registry (a persistent "
+            "disk is required, or the model is retrained on every boot). "
+            "Original error: " + message
+        )
+
+    return message
 
 
 def _as_version(value) -> str | None:

@@ -24,6 +24,19 @@ INFO champion bootstrapped
 Later boots skip all of it (`registry already has a champion; nothing to do`,
 about four seconds).
 
+## If the service already exists
+
+A Blueprint that adds a variable does not remove one that the service already
+has. If the deploy still reports a DagsHub 401 after applying it, the old value
+is still in place:
+
+1. Service → **Environment** → find `MLFLOW_TRACKING_URI`
+2. Set it to `sqlite:////data/mlflow.db` (or delete it and re-apply the blueprint)
+3. **Save** — Render redeploys automatically
+
+Check it took: `/health` should stop mentioning DagsHub. `/readyz` returns 200
+only once a model is loaded.
+
 ## Verify
 
 ```bash

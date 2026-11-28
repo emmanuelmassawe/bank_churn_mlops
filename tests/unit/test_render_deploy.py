@@ -190,3 +190,60 @@ def test_the_image_smoke_test_opts_out_of_bootstrapping():
         "the smoke test container must opt out of bootstrapping, or it fails on "
         "the missing MLFLOW_TRACKING_URI before uvicorn starts"
     )
+
+
+def test_a_503_is_explained_as_running_but_modelless(html: str):
+    """The deployed 503 said "the API could not be reached" — it had been reached.
+
+    A 503 from this API means it answered and has no model. Saying it is
+    unreachable sends the user to restart something that is already running, and
+    hides the reason the body carries.
+    """
+    assert "result.status === 503" in html
+    block = html[html.index("result.status === 503") :][:700]
+    assert "running but has no model" in block
+    assert "/health" in block, "point the reader at the endpoint that has the reason"
+
+
+def test_the_verdict_carries_the_http_status(html: str):
+    """Without it showResult cannot tell a 404 from a 503."""
+    assert re.search(r'verdict = \{ source: "error", message, status:', html)
+
+
+def test_a_401_becomes_an_actionable_load_error():
+    """A bare 401 named neither the cause nor the fix."""
+    from api.app import _explain_load_failure
+
+    real = (
+        "API request to endpoint /api/2.0/mlflow/registered-models/alias failed "
+        "with error code 401 != 200. Response body: ATTENTION!"
+    )
+    explained = _explain_load_failure(Exception(real))
+    assert "401" in explained
+    assert "MLFLOW_TRACKING_USERNAME" in explained
+    assert "sqlite:////data/mlflow.db" in explained
+    # The original message is preserved, so nothing is lost.
+    assert real in explained
+
+
+def test_a_missing_tracking_uri_is_explained_in_the_load_error(monkeypatch):
+    """The other way this deploy fails to load, with its own fix."""
+    from api.app import _explain_load_failure
+
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+    explained = _explain_load_failure(Exception("MLFLOW_TRACKING_URI is not set."))
+    assert "MLFLOW_TRACKING_URI is not set" in explained
+    assert "sqlite:" in explained
+
+
+def test_the_blueprint_does_not_silently_keep_a_stale_tracking_uri(render: dict):
+    """`sync: false` is what stops a dashboard value surviving a blueprint apply.
+
+    The Render service kept its original DagsHub MLFLOW_TRACKING_URI after the
+    blueprint was applied, and every request reported a 401 because of it.
+    """
+    env = {e["key"]: e for e in render["services"][0]["envVars"]}
+    assert env["MLFLOW_TRACKING_URI"].get("sync") is False, (
+        "MLFLOW_TRACKING_URI must set sync: false so a stale dashboard value is "
+        "surfaced in the sync prompt instead of silently continuing to fail"
+    )
