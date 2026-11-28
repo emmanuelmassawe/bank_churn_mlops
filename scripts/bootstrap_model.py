@@ -46,6 +46,15 @@ if str(_ROOT) not in sys.path:
 LOGGER = logging.getLogger("bootstrap")
 
 
+def _tracking_uri() -> str:
+    """The configured tracking URI, or an empty string."""
+    import os
+
+    from src import config
+
+    return os.getenv("MLFLOW_TRACKING_URI", config.MLFLOW_TRACKING_URI)
+
+
 def has_champion() -> bool:
     """Return True when the registry already has a servable champion."""
     from src.registry import get_alias_versions
@@ -92,6 +101,17 @@ def main(argv: list[str] | None = None) -> int:
             ok = has_champion()
             LOGGER.info("champion present: %s", ok)
             return 0 if ok else 1
+
+        if not _tracking_uri():
+            # No registry configured at all: there is nothing to bootstrap into
+            # and training would write to a database nobody asked for. Serve
+            # anyway — /readyz reports 503, which is the honest signal — rather
+            # than refusing to boot a container whose job is to run the API.
+            LOGGER.warning(
+                "MLFLOW_TRACKING_URI is not set; skipping bootstrap. The API will "
+                "start but /readyz will answer 503 until a registry is configured."
+            )
+            return 0
 
         if has_champion():
             LOGGER.info("registry already has a champion; nothing to do")

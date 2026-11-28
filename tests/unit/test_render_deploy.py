@@ -159,3 +159,34 @@ def test_a_remote_tracking_uri_without_credentials_warns_at_configuration():
     assert "MLFLOW_TRACKING_USERNAME" in block
     assert "will fail with 401" in block or "fail with 401" in block
     assert 'startswith(("http://", "https://"))' in block
+
+
+def test_the_bootstrap_does_not_block_boot_when_no_registry_is_configured():
+    """Regression: the first version of this broke the image smoke test.
+
+    The Dockerfile CMD runs the bootstrap before uvicorn. With no
+    MLFLOW_TRACKING_URI the script raised, the container exited, and CI's
+    "Image builds and serves" job failed with "Container never answered
+    /healthz" — a real regression, caught by a test that already existed.
+
+    The bootstrap must start the API regardless: /readyz is 503, which is the
+    honest signal, and the container's job is to serve.
+    """
+    text = BOOTSTRAP.read_text()
+    assert "if not _tracking_uri():" in text
+    assert "skipping bootstrap" in text
+    # And it must return success, not failure, on that path.
+    block = text[text.index("if not _tracking_uri():") :]
+    block = block[: block.index("if has_champion():")]
+    assert "return 0" in block, "an unconfigured registry must not fail the boot"
+
+
+def test_the_image_smoke_test_opts_out_of_bootstrapping():
+    """The CI container has no registry and is only proving that it serves."""
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    line = [ln for ln in ci.splitlines() if "docker run" in ln and "smoke" in ln]
+    assert line, "no docker run for the smoke test"
+    assert "BOOTSTRAP_MODEL=0" in line[0], (
+        "the smoke test container must opt out of bootstrapping, or it fails on "
+        "the missing MLFLOW_TRACKING_URI before uvicorn starts"
+    )
