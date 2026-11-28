@@ -93,6 +93,11 @@ jobs:
           cache: pip
       - name: Install
         run: pip install -r requirements-dev.txt
+      - name: Environment
+        run: |
+          python -V
+          pip list --format=columns | grep -Ei 'pytest|pandas|numpy|scikit|mlflow|fastapi|evidently' || true
+          git log -1 --oneline
       - name: Schema is the single source of truth
         run: pytest tests/unit/test_schema.py tests/integration/test_api_v1.py -rA
       - name: Legacy aliases still work
