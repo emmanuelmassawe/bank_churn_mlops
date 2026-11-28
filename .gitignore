@@ -1,27 +1,42 @@
-echo "# Python
+# Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
-.Python
-env/
+*.py[cod]
+.venv/
 venv/
-myenv/
+env/
+.Python
+
+# Secrets
 .env
-.venv
+.env.*
+!.env.example
 
 # IDE
 .vscode/
 .idea/
 
-# Data (exclude large files)
+# Data & models (fetch with `make data`)
 *.csv
-data/
+data/*.csv
+data/monitoring/
 models/
+reports/
+mlruns/
+mlartifacts/
 
-# Logs
+# DVC
+/data/customer-churn-Records.csv.dvc
+!*.dvc
+
+# Build / caches
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 *.log
 
 # OS
 .DS_Store
-Thumbs.db" > .gitignore 
+Thumbs.db

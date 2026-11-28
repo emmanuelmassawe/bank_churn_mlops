@@ -8,7 +8,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from typing import List
 
 try:  # python-dotenv is optional at runtime (env vars may come from Docker/secrets)
     from dotenv import load_dotenv
@@ -89,12 +88,12 @@ class CustomerData(BaseModel):
 
 
 class PredictionRequest(BaseModel):
-    data: List[CustomerData]
+    data: list[CustomerData]
 
 
 class PredictionResponse(BaseModel):
     status: str
-    predictions: List[dict]
+    predictions: list[dict]
 
 
 # Feature-name mapping: API (underscored) -> training pipeline (spaced, as in the CSV).
@@ -122,7 +121,7 @@ def load_model() -> None:
         model = mlflow.pyfunc.load_model(MODEL_URI)
         model_error = None
         print("Model loaded successfully.")
-    except Exception as exc:  # noqa: BLE001 - we want the API to stay up
+    except Exception as exc:
         model = None
         model_error = str(exc)
         print(f"WARNING: model not loaded: {model_error}")
@@ -186,8 +185,8 @@ def predict(request: PredictionRequest):
 
         return {"status": "success", "predictions": results}
 
-    except Exception as e:  # noqa: BLE001 - surface as a 400 to the client
-        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
 
 
 if __name__ == "__main__":

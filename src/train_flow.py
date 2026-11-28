@@ -61,7 +61,8 @@ def train_split(df):
     y = df[TARGET_COLUMN].astype(int)
 
     x_train, x_test, y_train, y_test = train_test_split(
-        X, y,
+        X,
+        y,
         test_size=TEST_SIZE,
         random_state=RANDOM_STATE,
         stratify=y,

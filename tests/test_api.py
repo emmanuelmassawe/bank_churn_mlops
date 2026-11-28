@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("MLFLOW_TRACKING_URI", "http://localhost:5000")
 os.environ["SKIP_MODEL_LOAD"] = "1"
 
-from api import app as app_module  # noqa: E402
+from api import app as app_module
 
 VALID_CUSTOMER = {
     "CreditScore": 650,

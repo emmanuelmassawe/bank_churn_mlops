@@ -4,6 +4,7 @@ Configuration file - DagsHub na MLflow settings.
 Credentials are read from the environment ONLY. Never hardcode tokens here.
 Locally, put them in a .env file (gitignored); in CI/Docker, use secrets.
 """
+
 import os
 
 try:
@@ -21,9 +22,7 @@ DAGSHUB_TOKEN = os.getenv("MLFLOW_TRACKING_PASSWORD") or os.getenv("DAGSHUB_TOKE
 # MLflow tracking URI: explicit env var wins, otherwise derive from DagsHub settings.
 MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI")
 if not MLFLOW_TRACKING_URI and DAGSHUB_USERNAME:
-    MLFLOW_TRACKING_URI = (
-        f"https://dagshub.com/{DAGSHUB_USERNAME}/{DAGSHUB_REPO_NAME}.mlflow"
-    )
+    MLFLOW_TRACKING_URI = f"https://dagshub.com/{DAGSHUB_USERNAME}/{DAGSHUB_REPO_NAME}.mlflow"
 
 # Set environment variables (only if the values exist).
 if MLFLOW_TRACKING_URI:

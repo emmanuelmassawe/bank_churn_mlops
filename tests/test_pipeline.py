@@ -7,11 +7,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
-)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from pipeline import (  # noqa: E402
+from pipeline import (
     CATEGORICAL_FEATURES,
     NUMERIC_FEATURES,
     build_pipeline,
