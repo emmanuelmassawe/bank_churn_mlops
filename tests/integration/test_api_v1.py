@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 import os
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 os.environ.setdefault("MLFLOW_TRACKING_URI", "http://localhost:5000")
 os.environ["SKIP_MODEL_LOAD"] = "1"

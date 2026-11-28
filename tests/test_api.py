@@ -4,13 +4,10 @@ The model is stubbed out so the tests need no MLflow server and no network.
 """
 
 import os
-import sys
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 os.environ.setdefault("MLFLOW_TRACKING_URI", "http://localhost:5000")
 os.environ["SKIP_MODEL_LOAD"] = "1"

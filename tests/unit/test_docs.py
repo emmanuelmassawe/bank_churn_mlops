@@ -132,3 +132,27 @@ def test_admin_header_in_the_docs_matches_the_code():
         text = doc.read_text()
         assert "authorization: Bearer $ADMIN_TOKEN" not in text, f"{doc.name} uses the wrong header"
         assert "X-Admin-Token" in text, f"{doc.name} never mentions the real header"
+
+
+def test_conftest_makes_the_repository_importable():
+    """The CI failure that took the longest to find.
+
+    `pytest` as a console script puts the *test file's* directory on sys.path,
+    not the repository root, so `import src` failed on the runner while passing
+    locally under `python -m pytest`. Five CI cycles were spent on an opaque
+    "exit code 2" because the log, summary and artifact were all unreachable.
+
+    A root conftest.py is the one fix that holds for every invocation, so this
+    test exists to stop anyone deleting it.
+    """
+    conftest = ROOT / "conftest.py"
+    assert conftest.exists(), "conftest.py is required for `pytest` (console script) to import src"
+    assert "sys.path.insert" in conftest.read_text()
+
+    # And no test module should still need its own copy of the incantation.
+    offenders = [
+        p.relative_to(ROOT)
+        for p in (ROOT / "tests").rglob("*.py")
+        if "sys.path.insert" in p.read_text()
+    ]
+    assert not offenders, f"per-file sys.path hacks are redundant now: {offenders}"
