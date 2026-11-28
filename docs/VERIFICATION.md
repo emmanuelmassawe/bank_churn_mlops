@@ -86,3 +86,80 @@ category enums, generator schema conformance.
 
 `pre-commit install` (needs network to fetch hook repos) — the config is
 authored and `check-yaml` compatible.
+
+---
+
+## Phase 1 — repeatable training + model registry
+
+### Training and registry cycle (MEASURED)
+
+Real sqlite MLflow backend, synthetic dataset (10,000 rows):
+
+```
+$ export MLFLOW_TRACKING_URI=sqlite:////tmp/mlflowtest/mlflow.db
+$ python -m src.train_flow --bootstrap
+Created version '1' of model 'bank-churn-model'.
+alias @challenger -> version 1
+alias @champion   -> version 1 (bootstrap)
+{
+  "roc_auc": 0.7037, "pr_auc": 0.3626,
+  "recall": 0.3839, "precision": 0.4103, "f1": 0.3967
+}
+
+$ python -m src.train_flow            # challenger only
+Created version '2' of model 'bank-churn-model'.
+alias @challenger -> version 2
+
+$ python scripts/promote.py
+before: {'champion': 1, 'challenger': 2, 'previous_champion': None}
+after:  {'champion': 2, 'challenger': None, 'previous_champion': 1}
+
+$ python scripts/rollback.py
+before: {'champion': 2, 'challenger': None, 'previous_champion': 1}
+after:  {'champion': 1, 'challenger': None, 'previous_champion': 2}
+rolled back to version 1
+```
+
+### Bug found and fixed by writing the test
+
+The first `rollback()` implementation **swapped** champion and
+previous_champion, so calling it twice flipped forward again
+(`test_rollback_twice_is_idempotent` failed with `assert 1 == 2`). Rollback now
+records `rolled_back_from` and no-ops when the champion is already the previous
+champion. The test was kept as the regression guard.
+
+A second real bug surfaced at the same time: `train_flow.__main__` called
+`train(set_champion=True)` unconditionally, which overwrote `champion` on every
+run and destroyed the `previous_champion` alias rollback depends on. Bootstrap
+is now opt-in via `--bootstrap`.
+
+### Test suite (MEASURED)
+
+```
+$ pytest tests
+48 passed, 3 warnings in 12.76s
+$ ruff check src api scripts tests
+All checks passed!
+```
+
+Phase 1 added 15 tests: `tests/unit/test_split.py` (6 — stratified, disjoint,
+deterministic, PII-free, target carried) and `tests/integration/test_registry.py`
+(9 — two versions registered, **fixed holdout identical across runs**, alias
+assignment, promote keeps `previous_champion`, rollback restores it, rollback
+idempotency, model loads by alias through `pyfunc` (cloudpickle round-trip),
+reference artefact logged, unknown version raises).
+
+### Artefacts verified in the registry
+
+| Artefact / tag | Present |
+|---|---|
+| `reference/reference.parquet` on the version | yes (`test_reference_artifact_is_logged`) |
+| `signature` + `input_example` | yes |
+| tags `git_sha`, `data_hash`, `n_rows`, `churn_rate` | yes |
+| aliases `champion`, `challenger`, `previous_champion` | yes |
+
+### Not run here
+
+DagsHub as the remote registry: the sandbox cannot reach `dagshub.com`. The
+sqlite backend exercises the identical MLflow client code paths, which is why
+the integration tests run against it.

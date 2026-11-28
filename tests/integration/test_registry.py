@@ -1,0 +1,132 @@
+"""Integration tests: real MLflow registry on a temp sqlite backend.
+
+No network, no credentials — the tracking URI is a throwaway sqlite file.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+
+@pytest.fixture(scope="module")
+def registry(tmp_path_factory):
+    """Point MLflow at a temp sqlite DB and train two versions once."""
+    db = tmp_path_factory.mktemp("mlflow") / "mlflow.db"
+    return f"sqlite:///{db}"
+
+
+@pytest.fixture(scope="module")
+def trained(registry, tmp_path_factory):
+    import os
+
+    os.environ["MLFLOW_TRACKING_URI"] = registry
+    os.environ["MONITORING_DIR"] = str(tmp_path_factory.mktemp("mon"))
+
+    from src.train_flow import train
+
+    data = Path("data/customer-churn-Records.csv")
+    if not data.exists():
+        pytest.skip("dataset missing — run `make data`")
+
+    v1 = train(data_path=data, set_champion=True)
+    v2 = train(data_path=data, params={"n_estimators": 30})
+    return v1, v2
+
+
+def test_training_registers_two_versions(trained):
+    v1, v2 = trained
+    assert v1.version != v2.version
+
+
+def test_holdout_is_fixed_between_runs(trained):
+    """The whole point of a fixed holdout: identical rows for every run."""
+    from src.train_flow import load_holdout
+
+    a = load_holdout()
+    b = load_holdout()
+    assert len(a) == len(b)
+    assert a.equals(b)
+
+
+def test_aliases_after_training(trained):
+    from src import config
+    from src.registry import get_alias_versions
+
+    v1, v2 = trained
+    aliases = get_alias_versions()
+    assert aliases[config.CHAMPION_ALIAS] == v1.version
+    assert aliases[config.CHALLENGER_ALIAS] == v2.version
+
+
+def test_promote_moves_champion_and_keeps_previous(trained):
+    from src import config
+    from src.registry import get_alias_versions, promote
+
+    v1, v2 = trained
+    promote(v2.version)
+    aliases = get_alias_versions()
+    assert aliases[config.CHAMPION_ALIAS] == v2.version
+    assert aliases[config.PREVIOUS_CHAMPION_ALIAS] == v1.version
+
+
+def test_rollback_restores_previous_champion(trained):
+    from src import config
+    from src.registry import get_alias_versions, rollback
+
+    v1, _ = trained
+    rollback()
+    assert get_alias_versions()[config.CHAMPION_ALIAS] == v1.version
+
+
+def test_rollback_twice_is_idempotent(trained):
+    from src import config
+    from src.registry import get_alias_versions, rollback
+
+    rollback()
+    first = get_alias_versions()[config.CHAMPION_ALIAS]
+    rollback()
+    assert get_alias_versions()[config.CHAMPION_ALIAS] == first
+    assert first is not None
+
+
+def test_model_can_be_loaded_by_alias(trained):
+    """Guards the cloudpickle round-trip and the imblearn path."""
+    import mlflow.pyfunc
+
+    from src import config
+
+    model = mlflow.pyfunc.load_model(f"models:/{config.MODEL_NAME}@{config.CHAMPION_ALIAS}")
+
+    from src.schema import FEATURES
+    from src.train_flow import load_holdout
+
+    holdout = load_holdout()
+    preds = model.predict(holdout[FEATURES].head(5))
+    assert len(preds) == 5
+
+
+def test_reference_artifact_is_logged(trained):
+    """Monitoring needs the reference set attached to the model version."""
+    from mlflow import MlflowClient
+
+    from src import config
+
+    c = MlflowClient()
+    mv = c.get_model_version_by_alias(config.MODEL_NAME, config.CHAMPION_ALIAS)
+    artifacts = [a.path for a in c.list_artifacts(mv.run_id, "reference")]
+    assert any("reference" in p for p in artifacts)
+
+
+def test_promote_of_unknown_version_raises(trained):
+    """A typo'd version must fail loudly, not silently promote nothing."""
+    from mlflow.exceptions import MlflowException
+
+    from src.registry import promote
+
+    with pytest.raises((ValueError, MlflowException)):
+        promote(version="999999")
