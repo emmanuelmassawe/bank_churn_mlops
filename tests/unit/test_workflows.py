@@ -107,3 +107,21 @@ def test_workflows_pin_action_major_versions():
             if "uses:" in line and "@" in line:
                 ref = line.split("@")[1].split()[0].split("#")[0]
                 assert ref[0].isdigit() or ref.startswith("v"), f"{name}: unpinned {line.strip()}"
+
+
+def test_no_binary_artifacts_are_tracked():
+    """A committed sqlite MLflow DB is a stale registry in git that shadows the
+    real one at import time. This happened once; keep it out."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[2]
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+
+    offenders = [
+        path
+        for path in tracked
+        if path.endswith((".parquet", ".pkl", ".joblib", ".db", ".csv", ".parquet"))
+    ]
+    assert not offenders, f"binary artifacts tracked: {offenders}"
