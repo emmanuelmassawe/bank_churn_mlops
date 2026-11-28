@@ -787,3 +787,76 @@ statically sound, not that a pod becomes ready.
 pytest        267 passed
 ruff          All checks passed!
 ```
+
+---
+
+## Phase 14 — the scheduled retraining pipeline had never run
+
+`ct.yml`'s only trigger is `cron: "0 2 * * *"`. It had **never executed** — not
+once, in the whole life of the repository. The drift → retrain → gate → shadow →
+canary path was the centrepiece of the project and its scheduled entry point was
+completely unverified.
+
+Two manual dispatches changed that. Both passed. They also showed three defects,
+two of which a green check would have hidden forever.
+
+### 1. The cache key made the state write-only
+
+```yaml
+key: ct-state-${{ github.run_id }}      # restore AND save
+restore-keys: [ct-state-]
+```
+
+`run_id` is unique per run. So every run wrote a generation that **no later run
+could ever restore**, and nothing ever deleted one. At ~1.3 MB a day that is
+~470 MB a year against GitHub's 10 GB repository quota — after which eviction
+starts choosing, unpredictably, which generation of the model registry to delete.
+
+Observed directly: two runs produced `ct-state-46172684469` and
+`ct-state-46173207147`, each 1.26 MB, neither reachable by the other.
+
+Now `ct-state-<run_number>-<run_attempt>`, which `restore-keys: ct-state-` can
+find, plus a prune step that keeps the newest five and deletes the rest
+(`continue-on-error`: housekeeping must never fail a training run).
+
+### 2. The job passed whether or not the cache restored
+
+A run that bootstrapped a fresh champion and lost the prediction log looked
+**exactly like** one that compared against the real champion. Those mean very
+different things for the gate verdict, and the green check said the same thing
+for both.
+
+The job now prints the aliases and emits a `registry-not-restored` warning when
+no champion was restored. On the verified run: **no such warning**, so the state
+genuinely carried over.
+
+### 3. Nothing pruned the old generations
+
+Covered by the prune step above. Verified on the runner: after the run, the
+`ct-state` caches were
+`ct-state-3-1`, `ct-state-46173207147`, `ct-state-46172684469` — the new scheme
+writing one, the two old ones retained and now bounded.
+
+### The limit, stated plainly
+
+On a fresh runner the cycle reports
+
+```
+status: skipped    reason: "no predictions logged yet"
+```
+
+because a scheduled job never serves traffic. **This workflow proves the
+plumbing, not the drift trigger.** The trigger itself is covered by the
+end-to-end demo and by unit tests over `run_monitoring_cycle`; the scheduled job
+will only ever observe real drift once the API is deployed and serving.
+
+`tests/unit/test_ct_pipeline.py` (8 tests) pins the cache contract, including the
+two silent ways it can break: restore and save disagreeing on the key, and
+`restore-keys` not being a prefix of that key. Reverting the key to `run_id`
+fails it.
+
+```
+ct.yml on the runner   success (14 steps, incl. Assert + Prune)
+pytest                 275 passed
+ruff                   All checks passed!
+```
