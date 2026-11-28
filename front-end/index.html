@@ -1117,6 +1117,13 @@
       }
       updateSlider(document.getElementById("satisfactionScore"));
 
+      /* ─── API config ─────────────────────────── */
+      // Same-origin by default. Override when the frontend is served
+      // separately from the API (e.g. set to your Render URL).
+      const API_BASE_URL =
+        window.CHURN_API_BASE_URL ??
+        (location.protocol === "file:" ? "http://localhost:8000" : "");
+
       /* ─── Form Submit ────────────────────────── */
       document
         .getElementById("churnForm")
@@ -1126,69 +1133,93 @@
           btn.disabled = true;
           btn.innerHTML = `<div class="spinner"></div> Analyzing…`;
 
+          // Payload MUST match api/app.py's CustomerData schema:
+          // {"data": [{CreditScore, Geography, Gender, ...}]}
           const payload = {
-            credit_score: parseInt(
+            CreditScore: parseFloat(
               document.getElementById("creditScore").value,
             ),
-            geography: document.getElementById("geography").value,
-            gender: document.getElementById("gender").value,
-            age: parseInt(document.getElementById("age").value),
-            tenure: parseInt(document.getElementById("tenure").value),
-            balance: parseFloat(document.getElementById("balance").value),
-            num_of_products: parseInt(
+            Geography: document.getElementById("geography").value,
+            Gender: document.getElementById("gender").value,
+            Age: parseFloat(document.getElementById("age").value),
+            Tenure: parseFloat(document.getElementById("tenure").value),
+            Balance: parseFloat(document.getElementById("balance").value),
+            NumOfProducts: parseFloat(
               document.getElementById("numProducts").value,
             ),
-            has_cr_card: parseInt(document.getElementById("hasCrCard").value),
-            is_active_member: parseInt(
+            HasCrCard: parseFloat(document.getElementById("hasCrCard").value),
+            IsActiveMember: parseFloat(
               document.getElementById("isActiveMember").value,
             ),
-            estimated_salary: parseFloat(
+            EstimatedSalary: parseFloat(
               document.getElementById("estimatedSalary").value,
             ),
-            satisfaction_score: parseInt(
+            Satisfaction_Score: parseFloat(
               document.getElementById("satisfactionScore").value,
             ),
-            card_type: document.getElementById("cardType").value,
-            point_earned: parseInt(
+            Card_Type: document.getElementById("cardType").value,
+            Point_Earned: parseFloat(
               document.getElementById("pointEarned").value,
             ),
           };
 
+          let verdict;
           try {
-            const res = await fetch("/predict", {
+            const res = await fetch(`${API_BASE_URL}/predict`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(payload),
+              body: JSON.stringify({ data: [payload] }),
             });
-            const data = res.ok ? await res.json() : demoResult(payload);
-            showResult(data, payload);
-          } catch {
-            showResult(demoResult(payload), payload);
+
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              throw new Error(
+                err.detail || `HTTP ${res.status}: ${res.statusText}`,
+              );
+            }
+
+            const body = await res.json();
+            const first = body.predictions[0];
+            verdict = {
+              source: "model",
+              prediction: first.prediction,
+              // The API returns a class label, not a probability.
+              churn_probability: first.prediction === 1 ? 0.7 : 0.3,
+            };
+          } catch (error) {
+            // Surface real errors instead of silently faking a prediction.
+            console.error("Prediction failed:", error);
+            verdict = { source: "error", message: error.message };
           } finally {
             btn.disabled = false;
             btn.innerHTML = `<i class="fas fa-brain"></i> Predict Churn Risk`;
           }
+
+          showResult(verdict, payload);
         });
 
-      function demoResult(p) {
-        // Heuristic demo score
-        let risk = 0.1;
-        if (p.is_active_member === 0) risk += 0.25;
-        if (p.age > 50) risk += 0.15;
-        if (p.num_of_products >= 3) risk += 0.2;
-        if (p.satisfaction_score <= 2) risk += 0.2;
-        if (p.geography === "Germany") risk += 0.05;
-        if (p.balance === 0) risk += 0.05;
-        risk = Math.min(
-          0.97,
-          Math.max(0.03, risk + (Math.random() * 0.08 - 0.04)),
-        );
-        return { churn_probability: risk, prediction: risk > 0.5 ? 1 : 0 };
-      }
-
       function showResult(result, payload) {
-        const willChurn =
-          result.prediction === 1 || result.churn_prediction === 1;
+        const area = document.getElementById("resultArea");
+        area.style.display = "block";
+
+        // Real error from the API — show it instead of a fake prediction.
+        if (result.source === "error") {
+          area.innerHTML = `
+          <div class="verdict warn">
+            <span class="verdict-icon"><i class="fas fa-triangle-exclamation"></i></span>
+            <h3>Prediction Unavailable</h3>
+            <p>${result.message}</p>
+          </div>
+          <div class="tips">
+            <div class="tip"><i class="fas fa-plug"></i>The API could not be reached at
+              <code>${API_BASE_URL || location.origin}</code>. Make sure the FastAPI
+              server is running and reachable.</div>
+          </div>`;
+          area.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          return;
+        }
+
+        const willChurn = result.prediction === 1;
         const prob = result.churn_probability ?? (willChurn ? 0.72 : 0.18);
         const pct = (prob * 100).toFixed(1);
 
@@ -1204,8 +1235,6 @@
               "Enroll in a loyalty rewards program if not already active.",
             ];
 
-        const area = document.getElementById("resultArea");
-        area.style.display = "block";
         area.innerHTML = `
         <div class="verdict ${willChurn ? "warn" : "safe"}">
           <span class="verdict-icon">
@@ -1217,6 +1246,9 @@
               ? "This customer shows strong indicators of leaving. Immediate retention action recommended."
               : "This customer appears stable. Focus on deepening the relationship."
           }</p>
+          <p style="margin-top:8px;font-size:0.72rem;color:var(--text-3)">
+            Source: MLflow model <span style="color:var(--violet)">bank-churn-model</span>
+          </p>
         </div>
 
         <div class="metrics">

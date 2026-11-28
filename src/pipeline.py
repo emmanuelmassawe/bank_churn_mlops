@@ -1,5 +1,4 @@
-import pandas as pd 
-from sklearn.preprocessing import StandardScaler, LabelEncoder,OneHotEncoder
+from sklearn.preprocessing import OneHotEncoder
 from imblearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier

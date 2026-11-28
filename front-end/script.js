@@ -1,6 +1,10 @@
 // ===== CONFIGURATION =====
 const CONFIG = {
-  API_BASE_URL: "https://bank-churn-mlops-2jk5.onrender.com",
+  // Same-origin by default. Set window.CHURN_API_BASE_URL when the API is
+  // hosted elsewhere (e.g. "https://your-api.onrender.com").
+  API_BASE_URL:
+    window.CHURN_API_BASE_URL ??
+    (location.protocol === "file:" ? "http://localhost:8000" : ""),
   ANIMATION_DELAY: 100, // milliseconds between form group animations
   NOTIFICATION_DURATION: 4000, // milliseconds
 };
@@ -10,7 +14,7 @@ class ChurnPredictor {
   constructor() {
     this.form = document.getElementById("churnForm");
     this.predictBtn = document.getElementById("predictBtn");
-    this.loading = document.getElementById("loading");
+    this.loading = document.getElementById("loading") || document.createElement("div");
     this.result = document.getElementById("result");
     this.resultContent = document.getElementById("resultContent");
 
