@@ -14,9 +14,9 @@ that still work — no client was ever forced to migrate (verified by
 | `POST` | `/v1/predict/batch` | explicit batch, capped at `MAX_BATCH_ROWS=1000` | none |
 | `POST` | `/v1/feedback` | attach the real outcome to a `request_id` | none |
 | `GET` | `/v1/model-info` | champion/challenger metadata | none |
-| `GET` | `/v1/admin/rollout` | current routing (mode, canary %) | bearer |
-| `POST` | `/v1/admin/rollout` | set shadow/canary mode | bearer |
-| `POST` | `/v1/admin/reload` | re-read the registry without a restart | bearer |
+| `GET` | `/v1/admin/rollout` | current routing (mode, canary %) | `X-Admin-Token` |
+| `POST` | `/v1/admin/rollout` | set shadow/canary mode | `X-Admin-Token` |
+| `POST` | `/v1/admin/reload` | re-read the registry without a restart | `X-Admin-Token` |
 | `GET` | `/healthz` | liveness — process is up | none |
 | `GET` | `/readyz` | readiness — **a model is loaded** | none |
 | `GET` | `/metrics` | Prometheus text format | none |
@@ -30,6 +30,11 @@ restart it in a loop for a fault that restarting cannot fix.
 **Why the admin routes need a token at all:** a `canary_percent` is a production
 switch. Without `ADMIN_TOKEN` set, they return **503** rather than being open —
 fail closed, not open.
+
+The header is **`X-Admin-Token`**, not `Authorization: Bearer`. A bearer token is
+a different scheme and is rejected with 403; `tests/unit/test_contracts.py`
+asserts both, including that an unset token disables the routes (503) rather than
+opening them.
 
 ---
 
@@ -67,6 +72,12 @@ Content-Type: application/json
 **One `request_id` per request, not per row.** Feedback arrives per customer, so
 `customer_index` disambiguates; the log stores one row per customer with a
 `{request_id}-{index}` key.
+
+**`customer_index` is 1-based** — `[1, 2, 3]` for a three-row request. That was
+the pre-`/v1` behaviour and `tests/test_api.py` asserts it, so it is a frozen
+part of the contract: changing it would silently renumber every customer for any
+client using the field as a row key. `tests/unit/test_contracts.py` pins it and
+also asserts `/predict` and `/v1/predict` agree, so the two cannot drift.
 
 ---
 

@@ -16,7 +16,7 @@ Quick links: [health](#1-is-it-alive) · [drift alert](#2-drift-alert) ·
 kubectl -n churn get pods,svc,cronjobs
 kubectl -n churn logs deploy/churn-api --tail=100
 python -m src.cli model-info          # who is champion, who is challenger
-curl -s localhost:8000/v1/admin/rollout -H "authorization: Bearer $ADMIN_TOKEN"
+curl -s localhost:8000/v1/admin/rollout -H "X-Admin-Token: $ADMIN_TOKEN"
 ```
 
 The last two answer 80% of "why is it behaving like that" questions.
@@ -126,7 +126,7 @@ It is also what the canary calls automatically when it proves harm.
 If the API does not pick it up within `ROLLOUT_STATE_TTL_SECONDS` (default 5 s):
 
 ```bash
-curl -X POST localhost:8000/v1/admin/reload -H "authorization: Bearer $ADMIN_TOKEN"
+curl -X POST localhost:8000/v1/admin/reload -H "X-Admin-Token: $ADMIN_TOKEN"
 ```
 
 To roll back the *deployment* (not the model):

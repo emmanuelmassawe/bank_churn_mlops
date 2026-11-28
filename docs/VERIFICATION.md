@@ -490,3 +490,62 @@ Numbers in the docs were re-verified by re-running the commands rather than
 copied from memory: the concept-drift demo now reports `recall 0.175` (it was
 `0.178` before the simulator's label-leak fix), and all three documents that
 quoted it were corrected together.
+
+---
+
+## Phase 9 — Final API verification (live HTTP, not just TestClient)
+
+A real uvicorn process on a freshly initialised environment (new MLflow DB, new
+prediction log, `ADMIN_TOKEN` set):
+
+```
+/healthz 200   /readyz 200   /health 200   / 200
+/v1/model 200  /version 200  /v1/predictions/stats 200
+
+POST /v1/predict  -> probability=0.1544  served_by=champion  model_version=1
+POST /predict     -> {"status":"success", "predictions":[{"result":"✅ Will Stay", ...}]}
+POST /v1/predict/batch (2 rows) -> indexes [1, 2]
+POST /v1/feedback -> {"stored": true}
+GET  /v1/admin/rollout, no token    -> 403
+GET  /v1/admin/rollout, Bearer      -> 403   (wrong scheme)
+GET  /v1/admin/rollout, X-Admin-Token -> 200
+
+/metrics:
+  churn_model_version_info{model="bank-churn-model",version="1"} 1
+  churn_drift_share 0
+```
+
+### Three contract bugs this pass caught
+
+**1. I nearly broke a deprecated endpoint.** While verifying, I "fixed"
+`customer_index` from 1-based to 0-based — and two of the **original 12 tests**
+failed (`assert [0, 1] == [1, 2]`). The 1-based index is the pre-`/v1` contract;
+changing it would silently renumber every customer for any client using the field
+as a row key. Reverted, pinned by `tests/unit/test_contracts.py`, and documented in
+`API_DESIGN.md` so the next person does not "fix" it either.
+
+This is the value of never deleting the original tests: they encode decisions whose
+reasoning is no longer visible in the code.
+
+**2. The admin header was documented wrong in my own docs.** The code wants
+`X-Admin-Token`; `RUNBOOK.md` and `DEMO.md` said `Authorization: Bearer`. Anyone
+following the runbook would have hit a 403 at 3 a.m. Both fixed, and
+`tests/unit/test_docs.py` now asserts the doc string matches the code's header
+alias.
+
+**3. The `/predict` payload was never flat.** I briefly assumed the legacy endpoint
+took a bare customer object. It takes `{"data": [...]}`, exactly like `/v1` —
+confirmed against the original `main` source rather than guessed. The legacy
+*response* shape (`result`, `prediction`) is what differs, and that is preserved.
+
+### Full suite
+
+```
+$ pytest tests
+197 passed, 3 warnings in 20.39s
+$ ruff check / ruff format --check
+All checks passed! / all formatted
+```
+
+197 tests, of which the **original 12 are untouched and passing** — the brief's
+hard constraint.

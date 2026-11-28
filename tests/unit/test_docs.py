@@ -116,3 +116,19 @@ def test_readme_is_english_and_swahili_guide_is_swahili():
 
     # The Swahili guide should actually use Swahili.
     assert swahili.lower().count(" ya ") + swahili.lower().count(" kwa ") > 20
+
+
+def test_admin_header_in_the_docs_matches_the_code():
+    """A doc that says `Authorization: Bearer` when the code wants
+    `X-Admin-Token` sends the reader straight into a 403."""
+    import inspect
+
+    from api.deps import require_admin
+
+    source = inspect.getsource(require_admin)
+    assert 'alias="X-Admin-Token"' in source
+
+    for doc in [ROOT / "RUNBOOK.md", *(DOCS / n for n in ("DEMO.md", "API_DESIGN.md"))]:
+        text = doc.read_text()
+        assert "authorization: Bearer $ADMIN_TOKEN" not in text, f"{doc.name} uses the wrong header"
+        assert "X-Admin-Token" in text, f"{doc.name} never mentions the real header"

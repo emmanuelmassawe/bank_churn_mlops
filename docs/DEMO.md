@@ -105,7 +105,7 @@ That's the cheap failure."
 ## 4. Canary, live traffic (2 min)
 
 ```bash
-curl -s localhost:8000/v1/admin/rollout -H "authorization: Bearer $ADMIN_TOKEN"
+curl -s localhost:8000/v1/admin/rollout -H "X-Admin-Token: $ADMIN_TOKEN"
 ```
 
 5%. Send traffic and then read the *log*, not the config:
