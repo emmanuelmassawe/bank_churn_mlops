@@ -43,3 +43,10 @@ configMapGenerator:
     literals:
       - LOG_LEVEL=DEBUG
       - MIN_WINDOW_SIZE=200
+
+# Pin the image by digest at deploy time. kustomize edit set image needs an
+# existing entry to edit; without this it would have to append one, and CD had
+# no way to know which name to match (the base alone yields nothing to edit).
+images:
+  - name: ghcr.io/emmanuelmassawe/bank-churn-api
+    newTag: latest

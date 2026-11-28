@@ -713,3 +713,77 @@ CD: Deploy to staging                    fails on a missing secret, by design
 pytest                                  256 passed
 ruff                                    All checks passed!
 ```
+
+---
+
+## Phase 13 — CD no longer fails on a cluster that does not exist
+
+`Deploy to staging` had failed on every push to `main` with
+
+```
+::error::Secret KUBECONFIG_STAGING is not configured.
+```
+
+The message was right. As a permanent state it was worse than useless: `main`
+went red on every merge for a reason nobody could fix without a cluster, and a
+pipeline that is always red stops being read.
+
+### Two more bugs were queued behind it
+
+Both would have surfaced the moment somebody supplied a kubeconfig.
+
+**1. `kustomize edit` — not installed, and destructive.** Nothing in `cd.yml`
+installs `kustomize`; `ubuntu-latest` ships `kubectl`, not `kustomize`. Worse,
+`kustomize edit set image` **rewrites the committed `kustomization.yaml`**, so a
+deploy left the working tree dirty and pinned the overlay to a digest that
+existed only in that run — a retry would redeploy a stale digest from an earlier
+checkout.
+
+**2. Production was unreachable even with a cluster.** `deploy-production` has
+`needs: [deploy-staging]`, and a **skipped dependency skips the dependent job by
+default**. Since `deploy-staging` now skips when there is no cluster, tagging a
+release would have deployed nothing, silently. Fixed with `always()`.
+
+### The shape of the fix
+
+| Before | After |
+|---|---|
+| Deploy always runs, always fails | Gated on the repository variable `DEPLOY_ENABLED`; unset ⇒ skipped, pipeline green |
+| `kustomize edit` on the committed overlay | `kubectl kustomize` on a copy in `/tmp`; the overlay is never mutated |
+| Digest pin by mutation, unverified | Wrapper `kustomization.yaml` written inside the copied tree, using `digest:`; render asserted to contain `@sha256:` |
+| Production skipped by a skipped dependency | `always()` — a tagged release deploys |
+| No way to exercise the pipeline | `workflow_dispatch` with `dry_run` |
+
+The wrapper overlay has to live **inside** the copied `k8s/` tree: kustomize
+refuses a `resources:` path outside the root it is given. That rule is one of the
+eleven tests.
+
+### Observed on the runner
+
+```
+workflow_dispatch  dry_run=true   -> Build success, Scan success, Deploy skipped  ✅
+workflow_dispatch  dry_run=false  -> Build success, Scan success,
+                                     Deploy fails: "Secret KUBECONFIG_STAGING is
+                                     not configured"                            ✅ by design
+```
+
+The second case is the honest one: a manually requested deploy with no cluster
+must say so, and it does — in one sentence, before installing kubectl.
+
+`DEPLOY_ENABLED` is deliberately a **variable**, not a secret: the `secrets`
+context is not available to a job-level `if`, so a secret would have made the
+workflow invalid. A test asserts that no `secrets.` reference appears in either
+deploy condition.
+
+### What is still not verified
+
+The rollout itself. `kubectl apply`, `rollout status` and the probe check have
+never executed — there is no cluster here, and `kind`/`kubectl`/`docker` are all
+absent from this sandbox. `scripts/kind-up.sh` and the deploy steps remain
+**NOT RUN HERE**. `tests/unit/test_cd_pipeline.py` proves the pipeline is
+statically sound, not that a pod becomes ready.
+
+```
+pytest        267 passed
+ruff          All checks passed!
+```
