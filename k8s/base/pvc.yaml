@@ -1,0 +1,23 @@
+# ReadWriteMany matters: two API replicas and the CronJobs all touch the
+# prediction log and the monitoring artifacts. On a single-node cluster
+# (kind) the local-path provisioner is effectively RWX; on a real cluster use
+# NFS/EFS, or switch to Postgres for the store (see docs/ARCHITECTURE.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: churn-data
+spec:
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: churn-reports
+spec:
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 1Gi

@@ -1,0 +1,45 @@
+# Dev / laptop (kind): one replica, small resources, aggressive schedules so a
+# demo does not have to wait six hours for a monitoring tick.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: churn
+
+resources:
+  - ../../base
+
+patches:
+  - target:
+      kind: Deployment
+      name: churn-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: 100m
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/cpu
+        value: 500m
+  - target:
+      kind: CronJob
+      name: churn-monitor
+    patch: |-
+      - op: replace
+        path: /spec/schedule
+        value: "*/10 * * * *"
+  - target:
+      kind: PodDisruptionBudget
+      name: churn-api
+    patch: |-
+      - op: replace
+        path: /spec/minAvailable
+        value: 0
+
+configMapGenerator:
+  - name: churn-config
+    behavior: merge
+    literals:
+      - LOG_LEVEL=DEBUG
+      - MIN_WINDOW_SIZE=200

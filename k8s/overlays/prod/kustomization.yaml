@@ -1,0 +1,39 @@
+# Production: 3 replicas, Postgres behind the same PredictionStore Protocol,
+# TLS ingress and an HPA.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: churn
+
+resources:
+  - ../../base
+  - ingress.yaml
+  - hpa.yaml
+
+patches:
+  - target:
+      kind: Deployment
+      name: churn-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 3
+  - target:
+      kind: PodDisruptionBudget
+      name: churn-api
+    patch: |-
+      - op: replace
+        path: /spec/minAvailable
+        value: 2
+
+configMapGenerator:
+  - name: churn-config
+    behavior: merge
+    literals:
+      - DATABASE_URL=postgresql://churn@postgres.churn.svc.cluster.local:5432/churn
+      - WEB_CONCURRENCY=4
+      - LOG_LEVEL=INFO
+
+images:
+  - name: ghcr.io/emmanuelmassawe/bank-churn-api
+    newTag: 1.0.0

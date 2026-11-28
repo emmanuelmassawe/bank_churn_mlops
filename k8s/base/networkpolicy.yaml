@@ -1,0 +1,20 @@
+# Default-deny ingress for the API, then allow only the paths it needs.
+# Egress is left open because the pod must reach the MLflow tracking server,
+# whose address is environment-specific.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: churn-api-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: churn-api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        # An ingress controller namespace is cluster-specific; the demo allows
+        # the whole-cluster pod range and nothing from outside.
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8000

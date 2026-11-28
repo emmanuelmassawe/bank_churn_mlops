@@ -1,39 +1,67 @@
-# Use Python 3.11 slim image as base
-FROM python:3.11-slim
+# Multi-stage build for the churn API.
+#
+# Why two stages: the wheel stage needs gcc to build anything without a prebuilt
+# wheel, but the runtime image must not ship a compiler. The final image runs as
+# a non-root user and is roughly half the size of a single-stage build.
+#
+# The image contains src/, api/ and front-end/ only — no tests, no datasets, no
+# MLflow artifacts. The model is pulled from the registry at start-up
+# (MODEL_URI / MLFLOW_TRACKING_URI), so a new model never needs a new image.
 
-# Set working directory inside container
-WORKDIR /app
+FROM python:3.11-slim AS builder
 
-# Set environment variables
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gcc \
+        g++ \
+        && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+COPY requirements.txt .
+# --prefix installs into a plain directory we can copy wholesale.
+RUN pip install --prefix=/install -r requirements.txt
+
+
+FROM python:3.11-slim AS runtime
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8000
+    PORT=8000 \
+    PATH="/usr/local/bin:${PATH}"
 
-# Install system dependencies (curl is needed by the HEALTHCHECK below)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+        curl \
+        libgomp1 \
+        && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements and install Python dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt
+COPY --from=builder /install /usr/local
 
-# Copy source code
+WORKDIR /app
 COPY src/ ./src/
 COPY api/ ./api/
+# The CronJobs run `python -m src.cli cycle`, and that path imports the Prefect
+# flows and the scripts helpers. Without these the monitoring and retraining
+# CronJobs would fail at import time inside the cluster.
+COPY flows/ ./flows/
+COPY scripts/ ./scripts/
+COPY front-end/ ./front-end/
 
-# Create a non-root user
-RUN useradd --create-home --shell /bin/bash app && chown -R app:app /app
+# The prediction log and monitoring artifacts are written here; in Kubernetes a
+# volume is mounted over it so data survives the pod.
+RUN mkdir -p /app/data/monitoring /app/reports \
+    && useradd --create-home --shell /usr/sbin/nologin app \
+    && chown -R app:app /app
 USER app
 
-# Expose port 8000
 EXPOSE 8000
 
-# Health check (exec form: no shell needed, exit code is what matters)
-HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-    CMD curl -fsS http://localhost:8000/health || exit 1
+# /readyz, not /health: a container that is up but has no model loaded must not
+# receive traffic. The legacy /health alias still exists for old clients.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+    CMD curl -fsS http://localhost:8000/readyz || exit 1
 
-# Command to run the application
-CMD ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+# exec form so uvicorn receives SIGTERM directly and can drain in-flight requests
+# (the async log writer flushes on lifespan shutdown — see ADR-004).
+CMD ["sh", "-c", "exec uvicorn api.app:app --host 0.0.0.0 --port ${PORT} --workers ${WEB_CONCURRENCY:-2} --timeout-graceful-shutdown 20"]

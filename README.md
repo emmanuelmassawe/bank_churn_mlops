@@ -3,13 +3,38 @@ Complete MLOps System: Bank Customer Churn Prediction with Prefect, MLFlow, Fast
 
 # Bank Customer Churn Prediction — End-to-End MLOps Pipeline
 
-[![CI/CD](https://img.shields.io/github/actions/workflow/status/emmanuelmassawe200/bank-churn-mlops/ci-cd.yml?branch=main&label=CI%2FCD&logo=github-actions)](https://github.com/emmanuelmassawe200/bank-churn-mlops/actions)
+[![CI](https://img.shields.io/github/actions/workflow/status/emmanuelmassawe/bank_churn_mlops/ci.yml?branch=main&label=CI&logo=github-actions)](https://github.com/emmanuelmassawe/bank_churn_mlops/actions)
+[![CT](https://img.shields.io/github/actions/workflow/status/emmanuelmassawe/bank_churn_mlops/ct.yml?branch=main&label=CT&logo=github-actions)](https://github.com/emmanuelmassawe/bank_churn_mlops/actions)
 [![Docker Pulls](https://img.shields.io/docker/pulls/emmanuely2000/bank-churn-api?logo=docker)](https://hub.docker.com/r/emmanuely2000/bank-churn-api)
 [![MLflow](https://img.shields.io/badge/MLflow-tracked-blue?logo=mlflow)](https://dagshub.com/emmanuelmassawe200/bank_churn_mlops)
 [![Python](https://img.shields.io/badge/python-3.11-blue?logo=python)](https://python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > A production-grade MLOps system that predicts bank customer churn — built with the full lifecycle in mind: data versioning, experiment tracking, automated training, model serving, containerization, and CI/CD.
+
+---
+
+## Required secrets
+
+CI needs **nothing** — it is offline and runs on a fork PR with no credentials.
+That is deliberate. CD and the optional integrations need these, set under
+*Settings → Secrets and variables → Actions*:
+
+| Secret | Used by | Required | What it is |
+|---|---|---|---|
+| `GITHUB_TOKEN` | `cd.yml` | automatic | Provided by GitHub; pushes the image to GHCR and attests provenance. |
+| `KUBECONFIG_STAGING` | `cd.yml` | yes, for deploys | Base64 of a kubeconfig with write access to the staging cluster. `cd.yml` fails with a clear message when it is absent. |
+| `KUBECONFIG_PRODUCTION` | `cd.yml` | yes, for deploys | Same, for production. Only used on a `v*` tag or a manual dispatch. |
+| `MLFLOW_TRACKING_USERNAME` | `ct.yml`, runtime | only for DagsHub/remote MLflow | Basic-auth user for the tracking server. |
+| `MLFLOW_TRACKING_PASSWORD` | `ct.yml`, runtime | only for DagsHub/remote MLflow | Token/password for the tracking server. |
+| `ADMIN_TOKEN` | runtime | yes, for admin API | Bearer token for `/v1/admin/*`. Without it those routes return 503 rather than being open. Set it in the cluster Secret, not here. |
+
+Locally, copy `.env.example` to `.env`; nothing is read from a committed file.
+
+> These are the only secrets the repository references. A test
+> (`tests/unit/test_workflows.py`) fails if a workflow starts using one that is
+> not documented in this table.
+
 
 ---
 

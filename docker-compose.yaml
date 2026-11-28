@@ -11,9 +11,24 @@ services:
     env_file:
       - .env
     restart: unless-stopped
+    environment:
+      # Local demo defaults; override in .env. No secrets are baked in.
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-sqlite:////app/data/mlflow.db}
+      SQLITE_PATH: ${SQLITE_PATH:-/app/data/monitoring/predictions.db}
+      MONITORING_DIR: ${MONITORING_DIR:-/app/data/monitoring}
+      REPORTS_DIR: ${REPORTS_DIR:-/app/reports}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+    volumes:
+      - app-data:/app/data
+      - app-reports:/app/reports
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      # readyz, not health: "up but model not loaded" must not pass a probe.
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/readyz"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 40s
+
+volumes:
+  app-data:
+  app-reports:

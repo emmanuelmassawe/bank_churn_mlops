@@ -1,0 +1,151 @@
+name: CI
+
+# Fast, offline, no secrets. Every job here must pass on a fork PR from a user
+# with no credentials at all — that is the constraint that keeps this pipeline
+# honest.
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  # Tests never contact a registry or a tracking server; these keep any stray
+  # client from trying.
+  MLFLOW_TRACKING_URI: "sqlite:///${{ github.workspace }}/ci-mlflow.db"
+  SKIP_MODEL_LOAD: "1"
+
+jobs:
+  quality:
+    name: Lint and format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Install
+        run: pip install -r requirements-dev.txt
+      - name: Ruff lint
+        run: ruff check src api scripts tests flows
+      - name: Ruff format
+        run: ruff format --check src api scripts tests flows
+
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install
+        run: pip install -r requirements-dev.txt
+      - name: Unit and integration tests
+        run: pytest tests -q --cov=src --cov=api --cov-report=term-missing
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.python }}
+          path: .coverage
+          if-no-files-found: ignore
+
+  contracts:
+    name: OpenAPI and schema contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Install
+        run: pip install -r requirements-dev.txt
+      - name: Schema is the single source of truth
+        run: |
+          pytest tests/unit/test_schema.py tests/integration/test_api_v1.py -q
+      - name: Legacy aliases still work
+        run: |
+          pytest tests/test_api.py -q
+      - name: Manifests stay consistent with the code
+        run: pytest tests/unit/test_k8s_manifests.py -q
+
+  security:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fail on committed credentials
+        run: |
+          # Patterns that indicate a real value rather than a placeholder.
+          if grep -rnE \
+            '(MLFLOW_TRACKING_PASSWORD|DAGSHUB_TOKEN|ADMIN_TOKEN|AWS_SECRET_ACCESS_KEY)\s*[=:]\s*["'"'"']?[A-Za-z0-9/+_-]{16,}' \
+            --include='*.py' --include='*.yaml' --include='*.yml' --include='*.sh' \
+            --exclude-dir=.git . ; then
+            echo "::error::A credential-looking value is committed. Use environment variables."
+            exit 1
+          fi
+          if grep -rn "REPLACE_ME" --include='*.py' --include='*.sh' . ; then
+            echo "::error::Placeholder left in executable code."
+            exit 1
+          fi
+          echo "No credentials found."
+      - name: No dataset or model artifacts committed
+        run: |
+          if git ls-files | grep -E '\.(parquet|pkl|joblib|db)$'; then
+            echo "::error::Binary artifacts must not be committed."
+            exit 1
+          fi
+          echo "Working tree is clean of artifacts."
+
+  docker:
+    name: Image builds and serves
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: churn-api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # Proves the image actually starts and answers a probe. A build that
+      # succeeds but cannot boot is the failure this job exists to catch.
+      - name: Smoke test /healthz
+        run: |
+          docker run -d --name smoke -p 8000:8000 churn-api:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/healthz >/dev/null 2>&1; then
+              echo "healthz responded after ${i} attempts"
+              curl -s http://localhost:8000/healthz
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Container never answered /healthz"
+          docker logs smoke
+          exit 1
+      - name: Show logs on failure
+        if: failure()
+        run: docker logs smoke || true
+      - name: Clean up
+        if: always()
+        run: docker rm -f smoke || true

@@ -246,13 +246,21 @@ $ python scripts/simulate_drift.py --mode covariate && python -m src.cli monitor
 $ (concept: labels inverted for 80% of rows, inputs untouched)
   "trigger": true,   "severity": "high",
   "reason": "concept drift: live performance dropped beyond threshold",
-  "data_drift_share": 0.0,  "recall": 0.178  (baseline 0.384)
+  "data_drift_share": 0.0,  "recall": 0.175  (baseline 0.384)
 ```
 
 **This is the key result of the phase.** Concept drift was detected with
 **data drift at 0.000** — the input distribution had not moved at all. Only the
 labelled-recall monitor caught it, which is exactly why `should_retrain` treats
 performance drop as the highest-severity signal.
+
+Re-verified after the simulator's label-leak fix, with the same command a reader
+would run (`--mode concept --requests 800`, default seed):
+
+```
+mode=concept trigger= True  reason= concept drift: live performance dropped beyond threshold
+  share= 0.0  recall= 0.175  n= 800
+```
 
 ### Three real defects found by running the demo
 
@@ -382,3 +390,103 @@ Honest reading: throughput saturates near 100 req/s and p99 degrades badly past
 concurrency 8. The model is a 100-tree forest evaluating one row at a time under
 the GIL. The fix is batch endpoints (already available) or more replicas — not a
 bigger machine.
+
+---
+
+## Phase 7 — Kubernetes, Docker, CI/CD
+
+### What was verified here
+
+```
+$ pytest tests
+172 passed, 3 warnings in 21.16s
+$ ruff check src api scripts tests flows ; ruff format --check
+All checks passed! / all formatted
+$ python -c "import yaml; ... "    # every manifest + workflow parses
+14 manifests, 3 workflows — all valid YAML
+$ bash -n scripts/kind-up.sh scripts/e2e_demo.sh
+both parse
+$ python scripts/cost_report.py
+p50 15.14 ms -> $0.000000071/prediction; $122.22/month fixed
+```
+
+Static checks that replace a cluster in this environment
+(`tests/unit/test_k8s_manifests.py`, `tests/unit/test_workflows.py`):
+
+| check | what it catches |
+|---|---|
+| every probe path exists in `app.openapi()["paths"]` | a readiness probe pointing at a removed endpoint |
+| readiness is `/readyz`, not `/healthz` | routing traffic to a pod with no model |
+| every CronJob command is a real `src.cli` subcommand | a renamed command silently failing nightly |
+| every manifest in `base/` is listed in `kustomization.yaml` | a manifest that is never applied |
+| no reference-looking secret in `secret.example.yaml` | a credential in git |
+| `ci.yml` references no secret | CI breaking on fork PRs |
+| every secret in `cd.yml` is documented in the README | a deploy failing for the next person |
+| `Dockerfile` copies every first-party package the code imports | CronJobs failing at import inside the cluster |
+| `.dockerignore` does not exclude what `Dockerfile` copies | an image missing `flows/` and `scripts/` |
+
+### Two real defects found by writing those checks
+
+**1. The image could not run its own CronJobs.** `Dockerfile` copied only `src/`
+and `api/`, but the CronJobs run `python -m src.cli cycle`, which imports
+`flows/` and `scripts/`. Kubernetes would have failed at import time on the first
+nightly retrain — after deployment, not before. Fixed by copying both.
+
+**2. `.dockerignore` excluded both.** Even after the fix above, `flows/` and
+`scripts/` were listed in `.dockerignore`, so the copy would have failed the build.
+Two tests now guard the pair.
+
+Also corrected: `HEALTHCHECK` and the compose healthcheck pointed at `/health`
+(which reports the process, not the model) instead of `/readyz`; and
+`make_store()` used to fall back to SQLite *silently* when `DATABASE_URL` pointed
+at Postgres but `psycopg` was missing. It now raises with a message naming the
+fix — silently serving from a local file while the operator believes Postgres is
+in use is exactly the kind of incident nobody catches.
+
+### NOT RUN HERE
+
+Marked honestly, because none of it can be executed in this environment:
+
+| step | status | how to run it |
+|---|---|---|
+| `docker build` / `docker run` | **NOT RUN HERE** — no docker daemon | `make docker-build`, or `ci.yml`'s `docker` job on a runner |
+| `kubectl apply -k k8s/overlays/dev` | **NOT RUN HERE** — no kubectl, no cluster | `./scripts/kind-up.sh` |
+| kind cluster creation | **NOT RUN HERE** — kind not installed | `./scripts/kind-up.sh` |
+| Probes under a real kubelet | **NOT RUN HERE** | covered by the static probe-path test |
+| PVC ReadWriteMany binding | **NOT RUN HERE** — depends on the cluster's provisioner | see `k8s/base/pvc.yaml` |
+| `cd.yml` deploy jobs | **NOT RUN HERE** — needs `KUBECONFIG_*` secrets | requires the two secrets documented in the README |
+| `ct.yml` scheduled run | **NOT RUN HERE** — needs Actions minutes | `python scripts/retrain.py` locally is the same code path |
+| `ghcr.io` push | **NOT RUN HERE** — needs registry auth | `cd.yml` `build` job |
+
+So: the manifests are *internally consistent and statically checked*, and
+**never applied to a real cluster here**. The retraining loop they schedule *was*
+run end to end locally (Phase 4/5), and every command they invoke exists.
+
+---
+
+## Phase 8 — Documentation
+
+Every document required by the brief exists; `tests/unit/test_docs.py` fails if
+one is missing or is a stub (< 15 lines), and also checks:
+
+- every `python -m src.cli <command>` in `RUNBOOK.md` is a real subcommand;
+- every `scripts/*.py|sh` referenced by any doc exists on disk;
+- config-variable names quoted in the docs exist in `src/config.py`;
+- `README.md` is English and `docs/MWONGOZO_SW.md` is Swahili.
+
+| document | contents |
+|---|---|
+| `ARCHITECTURE.md` | C4 context/container/component, the retrain sequence diagram, hexagon, drift dataflow, deployment, deliberate omissions |
+| `DECISIONS.md` | 10 ADRs, each with the measurement that decided it |
+| `RUNBOOK.md` | 10 sections: alive → drift → gate → canary stuck → rollback → no model → latency → disk → routine → known limits |
+| `API_DESIGN.md` | endpoints, contracts, RFC 7807 shapes, versioning, validation, metrics |
+| `PERFORMANCE.md` | measured latency tables, where the time goes, the 13.5× fix |
+| `COST.md` | marginal cost, fixed monthly bill, retraining cost, what is *not* costed |
+| `DEMO.md` | 12-minute script with the numbers and the awkward questions |
+| `MWONGOZO_SW.md` | the full guide in Swahili |
+| `INTERVIEW_NOTES.md` | the 60-second pitch, the hard bugs, what I would say "I don't know" to |
+
+Numbers in the docs were re-verified by re-running the commands rather than
+copied from memory: the concept-drift demo now reports `recall 0.175` (it was
+`0.178` before the simulator's label-leak fix), and all three documents that
+quoted it were corrected together.
