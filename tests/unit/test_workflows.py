@@ -101,12 +101,23 @@ def test_production_deploy_is_not_triggered_by_a_plain_push():
 
 
 def test_workflows_pin_action_major_versions():
-    """A floating tag would silently change behaviour between runs."""
+    """A floating tag would silently change behaviour between runs.
+
+    A full 40-character commit SHA is accepted and is the strongest form of pin:
+    unlike a tag it cannot be moved or deleted. aquasecurity/trivy-action has to
+    be pinned that way — its v0.28.0 tag resolves but depends on a tag upstream
+    has since removed, so only a commit is durable.
+    """
+    import re
+
     for name in EXPECTED:
         for line in (WORKFLOWS / name).read_text().splitlines():
             if "uses:" in line and "@" in line:
                 ref = line.split("@")[1].split()[0].split("#")[0]
-                assert ref[0].isdigit() or ref.startswith("v"), f"{name}: unpinned {line.strip()}"
+                pinned = (
+                    ref[0].isdigit() or ref.startswith("v") or re.fullmatch(r"[0-9a-f]{40}", ref)
+                )
+                assert pinned, f"{name}: unpinned {line.strip()}"
 
 
 def test_no_binary_artifacts_are_tracked():

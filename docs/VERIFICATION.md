@@ -647,3 +647,69 @@ $ ruff check                -> All checks passed!
 $ ruff format --check       -> all files formatted
 coverage                    -> 82%, gate is 80%
 ```
+
+---
+
+## Phase 12 — CD on `main`: two setup failures, and the new gate
+
+After PR #5 merged, `CI` on `main` was green but `CD` failed. It failed **before
+running a step**, so nothing was logged and the job looked like it never started.
+
+### The chain of two
+
+| # | error | cause |
+|---|---|---|
+| 1 | `Unable to resolve action aquasecurity/trivy-action@0.28.0` | the tag is `v0.28.0` — the leading `v` was missing |
+| 2 | `Unable to resolve action aquasecurity/setup-trivy@v0.2.1` | **inside** trivy-action v0.28.0; upstream deleted that tag |
+
+The second only appeared after fixing the first. trivy-action v0.28.0 resolves as
+a tag but its own dependencies point at tags that no longer exist, so it is
+unusable however it is referenced. v0.36.0 pins its dependencies by commit; all
+five inputs used here were checked against its `action.yaml` rather than assumed.
+
+trivy-action is now pinned **by commit** (`ed142fd`, the commit behind v0.36.0)
+because the lesson of this failure is precisely that a tag can be moved or
+deleted while a commit cannot.
+
+### Why CI never caught it
+
+CI does not run `cd.yml`. The first execution of that workflow was the merge
+itself — a deployment pipeline whose only test was production.
+
+`tests/unit/test_action_pins.py` closes that:
+
+- every `uses:` reference is checked against `tests/data/actions_allowlist.txt`,
+  which records the tags verified against each upstream repository;
+- floating refs (`@main`, `@master`, `@latest`, `@HEAD`) are rejected;
+- a full 40-character SHA counts as a pin — the strongest one;
+- deleting the scan step fails rather than passing "green".
+
+The check is offline on purpose: a network test would be skipped in CI, and a
+skipped check is the exact failure mode it exists to prevent. Reverting the pin
+to `0.28.0` makes it fail; restoring it makes it pass.
+
+All ten action references were verified against their repositories with the
+GitHub API — only trivy was wrong.
+
+### What still fails, and why that is correct
+
+```
+Deploy to staging     failure   Step 3: "Check the kubeconfig secret exists"
+                                ::error::Secret KUBECONFIG_STAGING is not configured.
+```
+
+`Build and publish` and `Scan the image` **pass**. The deploy step fails by
+design: there is no cluster, so there is no kubeconfig, and the job says so in
+one sentence instead of half-deploying. This is `NOT RUN HERE` — the Kubernetes
+path is exercised by unit tests over the manifests, not by a live rollout.
+
+### Final state
+
+```
+CI on main (20044d5)                    success
+CD: Build and publish                    success
+CD: Scan the image                       success
+CD: Deploy to staging                    fails on a missing secret, by design
+pytest                                  256 passed
+ruff                                    All checks passed!
+```

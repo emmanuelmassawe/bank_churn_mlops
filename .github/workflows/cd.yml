@@ -80,8 +80,12 @@ jobs:
     needs: build
     steps:
       - uses: actions/checkout@v4
+      # Pinned to a commit, not a tag: v0.28.0 was tagged but referenced
+      # aquasecurity/setup-trivy@v0.2.1, which no longer exists, so the job died
+      # during setup with "unable to find version". v0.36.0 pins its own
+      # dependencies by SHA. This line is the commit behind tag v0.36.0.
       - name: Trivy (fail on HIGH/CRITICAL in the OS layer)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}
           format: table
