@@ -75,6 +75,20 @@ API_TO_CSV: Final[dict[str, str]] = {
 }
 CSV_TO_API: Final[dict[str, str]] = {v: k for k, v in API_TO_CSV.items()}
 
+# Columns that are integers in the source data. MLflow's inferred signature is
+# strict about this ("cannot safely convert float64 to int64"), so the API must
+# send the same dtype it trained on.
+INTEGER_FEATURES: Final[list[str]] = [
+    "CreditScore",
+    "Age",
+    "Tenure",
+    "NumOfProducts",
+    "HasCrCard",
+    "IsActiveMember",
+    "Satisfaction Score",
+    "Point Earned",
+]
+
 # Reasonable ranges for validation. Not used for clipping, only for validation.
 NUMERIC_RANGES: Final[dict[str, tuple[float, float]]] = {
     "CreditScore": (300.0, 900.0),

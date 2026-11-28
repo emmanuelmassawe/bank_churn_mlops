@@ -1,133 +1,178 @@
+"""FastAPI application.
+
+Layout
+------
+* ``/v1/*``      — current API (routers under ``api/v1``)
+* ``/predict``, ``/health``, ``/`` — **deprecated aliases**, kept so the
+  existing UI and the original 12 tests keep working unchanged.
+* ``/healthz``   — liveness, no external dependencies
+* ``/readyz``    — readiness: model loaded **and warmed up**
+* ``/metrics``   — Prometheus
+* ``/ui/``       — bundled static frontend
+
+Hot path rules enforced here: no MLflow call, no synchronous DB write and no
+Evidently inside a request. Prediction logging goes through a queue; the
+rollout state is cached with a TTL.
+"""
+
+from __future__ import annotations
+
+import logging
 import os
+import time
 from contextlib import asynccontextmanager
 
-import mlflow
-import mlflow.pyfunc
-import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 
-try:  # python-dotenv is optional at runtime (env vars may come from Docker/secrets)
-    from dotenv import load_dotenv
+from api.deps import get_registry, get_state, reset_registry
+from api.errors import install_error_handlers
+from api.inference import warm_up
+from api.schemas import HealthResponse, PredictionResponse
+from src import config
 
-    load_dotenv()
-except ImportError:  # pragma: no cover - dotenv is declared in requirements.txt
-    pass
-
-MODEL_NAME = os.getenv("MODEL_NAME", "bank-churn-model")
-MODEL_VERSION = os.getenv("MODEL_VERSION", "1")
-# Model URI can be overridden to point at a stage/alias instead of a fixed version.
-MODEL_URI = os.getenv("MODEL_URI", f"models:/{MODEL_NAME}/{MODEL_VERSION}")
+logger = logging.getLogger("churn.api")
 
 
-def _configure_mlflow() -> None:
-    """Configure MLflow tracking from the environment without ever crashing.
+def load_models() -> bool:
+    """Load champion (+ challenger if present) from the registry.
 
-    Missing credentials are allowed: public registries and local runs work fine
-    without them, and failing here would take the whole API down on boot.
+    Never raises: on failure the app still starts so ``/healthz`` and
+    ``/readyz`` can report the reason. Returns True when the champion is warm.
     """
-    tracking_uri = os.getenv("MLFLOW_TRACKING_URI")
-    if not tracking_uri:
-        raise RuntimeError(
-            "MLFLOW_TRACKING_URI is not set. Set it to your MLflow/DagsHub "
-            "tracking server, e.g. "
-            "https://dagshub.com/<user>/<repo>.mlflow"
+    import mlflow.pyfunc
+
+    from src.train_flow import setup_mlflow
+
+    registry = get_registry()
+    try:
+        setup_mlflow()
+        champion_uri = os.getenv(
+            "MODEL_URI", f"models:/{config.MODEL_NAME}@{config.CHAMPION_ALIAS}"
         )
+        registry.champion = mlflow.pyfunc.load_model(champion_uri)
+        registry.champion_version = _as_version(_alias_version(config.CHAMPION_ALIAS))
+        registry.loaded_at = time.time()
 
-    mlflow.set_tracking_uri(tracking_uri)
+        try:
+            challenger_uri = f"models:/{config.MODEL_NAME}@{config.CHALLENGER_ALIAS}"
+            registry.challenger = mlflow.pyfunc.load_model(challenger_uri)
+            registry.challenger_version = _as_version(_alias_version(config.CHALLENGER_ALIAS))
+        except Exception:
+            registry.challenger = None
+            registry.challenger_version = None
 
-    # Only set the credentials if they exist; never assign None into os.environ.
-    for key in ("MLFLOW_TRACKING_USERNAME", "MLFLOW_TRACKING_PASSWORD"):
-        value = os.getenv(key)
-        if value:
-            os.environ[key] = value
+        registry.warm = warm_up(registry.champion)
+        registry.load_error = None
+        logger.info(
+            "loaded champion=%s challenger=%s warm=%s",
+            registry.champion_version,
+            registry.challenger_version,
+            registry.warm,
+        )
+        return registry.ready()
+    except Exception as exc:
+        registry.champion = None
+        registry.champion_version = None
+        registry.warm = False
+        registry.load_error = str(exc)
+        logger.warning("model not loaded: %s", exc)
+        return False
+
+
+def _as_version(value) -> str | None:
+    """Alias lookups may return ints; the API contract is a string."""
+    return None if value is None else str(value)
+
+
+def _alias_version(alias: str) -> str | None:
+    from src.registry import get_alias_versions
+
+    try:
+        return get_alias_versions().get(alias)
+    except Exception:
+        return None
+
+
+def reload_models() -> bool:
+    """Hot reload hook used by ``POST /v1/admin/reload``."""
+    return load_models()
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    # Skip eager loading only when explicitly asked (tests / smoke checks).
+async def lifespan(app: FastAPI):
+    """Start the log writer, load models, warm up; flush on shutdown."""
+    from api.deps import get_log_writer
+
+    state = get_state()
+    state.log_writer = get_log_writer()
+    state.log_writer.start()
+
     if os.getenv("SKIP_MODEL_LOAD", "").lower() in {"1", "true", "yes"}:
-        print("SKIP_MODEL_LOAD set; deferring model load.")
+        logger.info("SKIP_MODEL_LOAD set; deferring model load")
     else:
-        load_model()
+        load_models()
+
+    from src.monitoring.metrics import set_drift_metrics, set_model_info
+
+    set_model_info(config.MODEL_NAME, get_registry().champion_version)
+    set_drift_metrics(0.0, 0.0)
     yield
+
+    # Graceful shutdown: flush buffered predictions before exiting.
+    try:
+        state.log_writer.stop()
+        logger.info("log writer flushed on shutdown: %s", state.log_writer.stats())
+    except Exception:
+        logger.exception("failed to flush log writer on shutdown")
+    reset_registry()
 
 
 app = FastAPI(
     title="bank-churn-mlops",
-    description="predict if the bank will churn or not",
-    version="1.0.0",
+    description="Bank churn prediction with drift detection and automated retraining",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",")],
+    allow_origins=config.ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+install_error_handlers(app)
 
 
-class CustomerData(BaseModel):
-    CreditScore: float
-    Geography: str
-    Gender: str
-    Age: float
-    Tenure: float
-    Balance: float
-    NumOfProducts: float
-    HasCrCard: float
-    IsActiveMember: float
-    EstimatedSalary: float
-    Satisfaction_Score: float
-    Card_Type: str
-    Point_Earned: float
+@app.middleware("http")
+async def correlation_and_timing(request: Request, call_next):
+    """Propagate/generate X-Request-ID and expose Server-Timing + model version."""
+    request_id = request.headers.get("X-Request-ID") or os.urandom(16).hex()
+    request.state.request_id = request_id
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    response.headers["X-Request-ID"] = request_id
+    version = get_registry().champion_version
+    if version:
+        response.headers["X-Model-Version"] = str(version)
+    timing = getattr(request.state, "server_timing", None)
+    server_timing = timing or f"total;dur={elapsed_ms:.2f}"
+    response.headers["Server-Timing"] = server_timing
+    return response
 
 
-class PredictionRequest(BaseModel):
-    data: list[CustomerData]
+# --- v1 routers ------------------------------------------------------------
+from api.v1 import admin, feedback, predict, system  # noqa: E402
 
+app.include_router(predict.router, prefix="/v1")
+app.include_router(feedback.router, prefix="/v1")
+app.include_router(admin.router, prefix="/v1")
+app.include_router(system.router)
 
-class PredictionResponse(BaseModel):
-    status: str
-    predictions: list[dict]
-
-
-# Feature-name mapping: API (underscored) -> training pipeline (spaced, as in the CSV).
-COLUMN_RENAMES = {
-    "Satisfaction_Score": "Satisfaction Score",
-    "Card_Type": "Card Type",
-    "Point_Earned": "Point Earned",
-}
-
-# Populated by load_model() during startup.
-model = None
-model_error: str | None = None
-
-
-def load_model() -> None:
-    """Load the registered MLflow model.
-
-    Called from the FastAPI startup hook. If the model cannot be loaded the API
-    still starts (so /health can report the problem) but /predict returns 503.
-    """
-    global model, model_error
-    try:
-        _configure_mlflow()
-        print(f"Loading model from {MODEL_URI} ...")
-        model = mlflow.pyfunc.load_model(MODEL_URI)
-        model_error = None
-        print("Model loaded successfully.")
-    except Exception as exc:
-        model = None
-        model_error = str(exc)
-        print(f"WARNING: model not loaded: {model_error}")
-
-
-# Serve the bundled frontend (if present) so it can call "/predict" same-origin.
+# --- static UI -------------------------------------------------------------
 _FRONTEND_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "front-end"
 )
@@ -135,62 +180,122 @@ if os.path.isdir(_FRONTEND_DIR):
     app.mount("/ui", StaticFiles(directory=_FRONTEND_DIR, html=True), name="ui")
 
 
-@app.get("/")
-def home():
+# --- health / readiness ----------------------------------------------------
+@app.get("/healthz", tags=["system"])
+def healthz() -> dict:
+    """Liveness: no external dependency, never fails while the process runs."""
+    return {"status": "alive"}
+
+
+@app.get("/readyz", tags=["system"])
+def readyz():
+    """Readiness: model loaded and warmed up."""
+    registry = get_registry()
+    if not registry.ready():
+        from api.errors import problem
+
+        return problem(
+            503,
+            "Not Ready",
+            registry.load_error or "model not loaded",
+            type_="https://errors/churn/not-ready",
+        )
+    return {
+        "status": "ready",
+        "champion_version": registry.champion_version,
+        "challenger_version": registry.challenger_version,
+    }
+
+
+@app.get("/metrics", tags=["system"])
+def metrics():
+    """Prometheus exposition."""
+    from fastapi.responses import Response
+
+    from src.monitoring import metrics
+
+    state = get_state()
+    if state.log_writer is not None:
+        stats = state.log_writer.stats()
+        metrics.set_gauge("churn_written_logs_total", stats["written_total"])
+        metrics.set_gauge("churn_log_queue_depth", stats["queue_depth"])
+        metrics.set_gauge("churn_dropped_logs_total", float(stats["dropped_logs_total"]))
+    return Response(content=metrics.render_latest(), media_type="text/plain; version=0.0.4")
+
+
+# --- legacy endpoints (kept for the UI + existing tests) -------------------
+@app.get("/", tags=["legacy"])
+def home() -> dict:
     return {
         "message": "🏦 Bank Churn Prediction API",
         "status": "running ✅",
         "docs": "Go to /docs for Swagger UI",
         "ui": "/ui/ (if the frontend is bundled)",
+        "api": "v1 available under /v1",
     }
 
 
-@app.get("/health")
-def health():
-    healthy = model is not None
-    return {
-        "status": "ok ✅" if healthy else "degraded ⚠️",
-        "model_loaded": healthy,
-        "model_name": MODEL_NAME,
-        "model_stage": MODEL_VERSION,
-        "model_uri": MODEL_URI,
-        "error": model_error,
-    }
+@app.get("/health", response_model=HealthResponse, tags=["legacy"])
+def health() -> HealthResponse:
+    """Deprecated alias of ``/readyz``; kept for the UI and old clients."""
+    registry = get_registry()
+    healthy = registry.ready()
+    return HealthResponse(
+        status="ok ✅" if healthy else "degraded ⚠️",
+        model_loaded=registry.champion is not None,
+        model_name=config.MODEL_NAME,
+        model_stage=str(registry.champion_version or ""),
+        model_uri=os.getenv("MODEL_URI", f"models:/{config.MODEL_NAME}@{config.CHAMPION_ALIAS}"),
+        error=registry.load_error,
+    )
 
 
-@app.post("/predict", response_model=PredictionResponse)
-def predict(request: PredictionRequest):
-    if model is None:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Model not loaded. {model_error or 'Check MLflow configuration.'}",
-        )
+@app.post("/predict", response_model=PredictionResponse, tags=["legacy"])
+def predict_legacy(payload: dict, request: Request) -> dict:
+    """Deprecated alias of ``/v1/predict``.
+
+    Accepts the original ``{"data": [{CreditScore, ...}]}`` body and returns the
+    original response shape plus additive fields, so nothing that worked before
+    breaks.
+    """
+    from api.deps import get_registry
+    from api.schemas import PredictRequest
+    from api.v1.predict import predict as predict_v1
 
     try:
-        input_df = pd.DataFrame([customer.model_dump() for customer in request.data])
-        input_df = input_df.rename(columns=COLUMN_RENAMES)
+        parsed = PredictRequest(**payload)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
-        predictions = model.predict(input_df)
+    # Call the v1 handler directly; Depends() defaults are not resolved on a
+    # plain function call, so the registry is passed explicitly.
+    response = predict_v1(parsed, request, _NoopBackgroundTasks(), registry=get_registry())
+    return {
+        "status": "success",
+        "predictions": [
+            {
+                "customer_index": p.customer_index,
+                "prediction": p.prediction,
+                "result": "🚨 Will Churn" if p.prediction == 1 else "✅ Will Stay",
+                # additive fields
+                "request_id": p.request_id,
+                "probability": p.probability,
+                "model_version": p.model_version,
+            }
+            for p in response.predictions
+        ],
+    }
 
-        results = []
-        for i, pred in enumerate(predictions):
-            label = int(pred)
-            results.append(
-                {
-                    "customer_index": i + 1,
-                    "prediction": label,
-                    "result": "🚨 Will Churn" if label == 1 else "✅ Will Stay",
-                }
-            )
 
-        return {"status": "success", "predictions": results}
+class _NoopBackgroundTasks:
+    """Minimal BackgroundTasks stand-in for the legacy synchronous path."""
 
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    def add_task(self, func, *args, **kwargs) -> None:  # pragma: no cover
+        if os.getenv("RUN_SHADOW_INLINE", "").lower() in {"1", "true", "yes"}:
+            func(*args, **kwargs)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     import uvicorn
 
-    # Run as a module so "api.app" resolves correctly from the repo root.
     uvicorn.run("api.app:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")))

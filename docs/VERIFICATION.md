@@ -163,3 +163,66 @@ reference artefact logged, unknown version raises).
 DagsHub as the remote registry: the sandbox cannot reach `dagshub.com`. The
 sqlite backend exercises the identical MLflow client code paths, which is why
 the integration tests run against it.
+
+---
+
+## Phase 2 — API v1, prediction logging, feedback
+
+### Live server checks (MEASURED)
+
+Ran `uvicorn api.app:app` against the real sqlite MLflow registry.
+
+```
+$ curl /healthz          -> {"status":"alive"}                      # no model dependency
+$ curl /readyz           -> HTTP 200 {"status":"ready","champion_version":"1"}
+$ curl -X POST /v1/predict
+{"status":"success","predictions":[{"request_id":"edd7023f-...","customer_index":1,
+ "prediction":0,"probability":0.0,"label":"Will Stay","model_version":"1",
+ "served_by":"champion"}],"model_version":"1"}
+headers: x-request-id: dadd968a...  x-model-version: 1  server-timing: total;dur=2.34
+```
+
+| Check | Result |
+|---|---|
+| legacy `POST /predict` | 200, original shape **plus** additive `request_id`/`probability`/`model_version` |
+| `POST /v1/predict/batch` (100 rows) | 200, `n_rows=100` |
+| batch over limit (1001) | 422 |
+| `/v1/feedback` with a real request id | `{"stored":true}`, upsert verified twice |
+| feedback for unknown id | `{"stored":false}` (not an error) |
+| `/metrics` | counters + histogram + `churn_log_queue_depth 103` |
+| PII in the live SQLite DB | `CustomerId present: False`, `Surname present: False` (105 rows logged) |
+
+### Four real bugs found by running it
+
+| Bug | Symptom | Fix |
+|---|---|---|
+| Category validator | every `/predict` returned **422**: `KeyError: 'Card_Type'` | field name mapped through `API_TO_CSV` before the `VALID_CATEGORIES` lookup |
+| MLflow signature strictness | `readyz` 503: *"cannot safely convert float64 to int64"* | `frame_from_rows` casts `INTEGER_FEATURES` back to `int64`, matching training dtypes |
+| Pydantic type | `500`: `model_version` was `int` from the registry | `_as_version()` normalises aliases to `str` |
+| Legacy alias wiring | `500`: `Depends(...)` object used as a model | legacy handler passes `registry` explicitly; `Depends` is not resolved on a plain call |
+
+Two further fixes came from tests: `/predict` is now **vectorised** (one frame +
+one inference call, not a per-row loop) so multi-row requests keep correct
+ordering, and `/v1/feedback` flushes the log queue first (cold path) because the
+log write is asynchronous.
+
+### Test suite (MEASURED)
+
+```
+$ pytest tests
+97 passed, 3 warnings in 13.97s
+$ ruff check src api scripts tests ; ruff format --check ...
+All checks passed! / all files already formatted
+```
+
+Phase 2 added 49 tests: `tests/unit/test_store.py` (13 — insert idempotency,
+feedback upsert, **no PII persisted**, rollout-state roundtrip, cooldown queries,
+async flush, drop-instead-of-block on a full queue, flush on stop, store-failure
+tolerance), `tests/unit/test_routing.py` (15 — off/shadow/canary, 5/25/50%
+within 1% of target over 20k ids, stickiness, TTL cache efficiency, invalid
+state rejection) and `tests/integration/test_api_v1.py` (21 — contracts,
+RFC 7807, `Retry-After`, headers, admin auth, metrics, OpenAPI surface).
+
+The original 12 tests still pass untouched in intent; they were rewired to the
+new dependency-injected registry because the old module-level `app.model` global
+no longer exists.

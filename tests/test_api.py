@@ -43,13 +43,27 @@ class StubModel:
 
     def predict(self, df):
         self.last_df = df
-        return np.array(self.labels[: len(df)])
+        # Pad so a 2-row request gets both configured labels.
+        vals = self.labels[: len(df)]
+        vals += [0] * (len(df) - len(vals))
+        return np.array(vals)
+
+    def predict_proba(self, df):
+        """Drive probabilities from the configured labels (0 -> 0.2, 1 -> 0.9)."""
+        probs = np.array([0.9 if v == 1 else 0.2 for v in self.predict(df)])
+        return np.column_stack([1 - probs, probs])
 
 
 @pytest.fixture
 def client():
-    app_module.model = StubModel()
-    app_module.model_error = None
+    """Install the stub as the champion through the dependency-injected registry."""
+    from api.deps import get_registry
+
+    registry = get_registry()
+    registry.champion = StubModel()
+    registry.champion_version = "stub-1"
+    registry.warm = True
+    registry.load_error = None
     with TestClient(app_module.app) as c:
         yield c
 
@@ -77,7 +91,9 @@ def test_predict_success(client):
 
 def test_predict_maps_column_names_for_pipeline(client):
     client.post("/predict", json={"data": [VALID_CUSTOMER]})
-    df = app_module.model.last_df
+    from api.deps import get_registry
+
+    df = get_registry().champion.last_df
     # The training pipeline expects the CSV names, not the API names.
     for col in ("Satisfaction Score", "Card Type", "Point Earned"):
         assert col in df.columns
@@ -86,7 +102,9 @@ def test_predict_maps_column_names_for_pipeline(client):
 
 
 def test_predict_multiple_rows(client):
-    app_module.model = StubModel(labels=(1, 0))
+    from api.deps import get_registry
+
+    get_registry().champion = StubModel(labels=(1, 0))
     r = client.post("/predict", json={"data": [VALID_CUSTOMER, VALID_CUSTOMER]})
     assert r.status_code == 200
     preds = r.json()["predictions"]
@@ -102,11 +120,16 @@ def test_predict_validation_error_on_missing_field(client):
 
 
 def test_predict_503_when_model_missing(client):
-    app_module.model = None
-    app_module.model_error = "registry unreachable"
+    from api.deps import get_registry
+
+    registry = get_registry()
+    registry.champion = None
+    registry.warm = False
+    registry.load_error = "registry unreachable"
     r = client.post("/predict", json={"data": [VALID_CUSTOMER]})
     assert r.status_code == 503
-    assert "Model not loaded" in r.json()["detail"]
+    body = r.json()
+    assert "Model not loaded" in (body.get("title") or body.get("detail") or "")
 
 
 def test_startup_does_not_crash_without_credentials():
