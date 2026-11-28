@@ -1,0 +1,142 @@
+# The cold path, on a schedule. Each job shells out to the same `python -m
+# src.cli` entrypoint the Prefect flows use, so there is one implementation of
+# every decision and three ways to trigger it (Prefect, CronJob, GitHub Actions).
+#
+# Jobs are pinned to the data PVC because monitoring reads the prediction log and
+# writes reports. concurrencyPolicy: Forbid stops a slow run from stacking.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: churn-monitor
+  labels:
+    app.kubernetes.io/component: monitoring
+spec:
+  schedule: "0 */6 * * *"          # every 6 hours
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            fsGroup: 1000
+          containers:
+            - name: monitor
+              image: ghcr.io/emmanuelmassawe/bank-churn-api:latest
+              command: ["python", "-m", "src.cli", "monitor"]
+              envFrom:
+                - configMapRef:
+                    name: churn-config
+                - secretRef:
+                    name: churn-secrets
+              resources:
+                requests: {cpu: 250m, memory: 512Mi}
+                limits: {cpu: "1", memory: 1Gi}
+              volumeMounts:
+                - {name: data, mountPath: /app/data}
+                - {name: reports, mountPath: /app/reports}
+          volumes:
+            - name: data
+              persistentVolumeClaim: {claimName: churn-data}
+            - name: reports
+              persistentVolumeClaim: {claimName: churn-reports}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: churn-retrain
+  labels:
+    app.kubernetes.io/component: training
+spec:
+  schedule: "30 2 * * *"           # daily at 02:30
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 900
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # Training legitimately takes minutes; a failed gate leaves the champion
+      # untouched, so retrying twice is harmless and covers transient registry
+      # errors.
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            fsGroup: 1000
+          containers:
+            - name: retrain
+              image: ghcr.io/emmanuelmassawe/bank-churn-api:latest
+              # No --force: the job no-ops unless monitoring reported drift, and
+              # the cooldown/daily-cap guards still apply.
+              command: ["python", "-m", "src.cli", "cycle"]
+              envFrom:
+                - configMapRef:
+                    name: churn-config
+                - secretRef:
+                    name: churn-secrets
+              resources:
+                requests: {cpu: 500m, memory: 1Gi}
+                limits: {cpu: "2", memory: 2Gi}
+              volumeMounts:
+                - {name: data, mountPath: /app/data}
+                - {name: reports, mountPath: /app/reports}
+          volumes:
+            - name: data
+              persistentVolumeClaim: {claimName: churn-data}
+            - name: reports
+              persistentVolumeClaim: {claimName: churn-reports}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: churn-canary-step
+  labels:
+    app.kubernetes.io/component: rollout
+spec:
+  # Every 15 minutes a canary step is evaluated: advance, hold, promote or
+  # roll back. See src/orchestration.advance_canary().
+  schedule: "*/15 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 3600
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            fsGroup: 1000
+          containers:
+            - name: canary
+              image: ghcr.io/emmanuelmassawe/bank-churn-api:latest
+              command: ["python", "-m", "src.cli", "canary-advance"]
+              envFrom:
+                - configMapRef:
+                    name: churn-config
+                - secretRef:
+                    name: churn-secrets
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: 500m, memory: 512Mi}
+              volumeMounts:
+                - {name: data, mountPath: /app/data}
+          volumes:
+            - name: data
+              persistentVolumeClaim: {claimName: churn-data}

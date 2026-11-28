@@ -45,3 +45,15 @@ artifacts/
 # Jupyter notebooks
 *.ipynb
 .ipynb_checkpoints/
+# Tests and docs are not part of the runtime image. src/, api/, flows/ and
+# scripts/ MUST stay: the CronJobs import them.
+tests/
+docs/
+k8s/
+requirements-dev.txt
+Dockerfile
+docker-compose.yaml
+.pytest_cache/
+.ruff_cache/
+*.parquet
+*.db

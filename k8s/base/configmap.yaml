@@ -1,0 +1,39 @@
+# Non-secret configuration only. Anything with a password or token lives in the
+# Secret (see secret.example.yaml), so this file is safe to commit.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: churn-config
+data:
+  MODEL_NAME: bank-churn-model
+  CHAMPION_ALIAS: champion
+  CHALLENGER_ALIAS: challenger
+  MLFLOW_EXPERIMENT: bank-churn-experiment
+
+  # Store: SQLite on a PVC in the demo, Postgres in the overlay that sets
+  # DATABASE_URL. Both sit behind the same PredictionStore Protocol.
+  SQLITE_PATH: /data/monitoring/predictions.db
+  MONITORING_DIR: /data/monitoring
+  REPORTS_DIR: /data/reports
+
+  # Monitoring policy (see docs/DECISIONS.md ADR-002/003/008).
+  DRIFT_SHARE_THRESHOLD: "0.3"
+  MIN_WINDOW_SIZE: "500"
+  DRIFT_WINDOW_ROWS: "5000"
+  PERF_DROP_THRESHOLD: "0.05"
+
+  # Retrain guards.
+  RETRAIN_COOLDOWN_HOURS: "24"
+  MAX_RETRAINS_PER_DAY: "2"
+  GATE_MAX_ROC_AUC_DROP: "0.005"
+  GATE_MIN_RECALL_GAIN: "0.02"
+
+  # Rollout.
+  CANARY_STEPS: "5,25,50,100"
+  MIN_SHADOW_REQUESTS: "50"
+  MIN_AGREEMENT_RATE: "0.80"
+  MAX_ERROR_RATE: "0.05"
+
+  # Serving.
+  WEB_CONCURRENCY: "2"
+  LOG_QUEUE_MAX: "10000"

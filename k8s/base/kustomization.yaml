@@ -1,0 +1,26 @@
+# Base: everything that is the same in every environment.
+# Apply with: kubectl apply -k k8s/overlays/dev
+#
+# secret.example.yaml is intentionally NOT listed — the real Secret is created
+# out of band so no credential ever enters git.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: churn
+
+commonLabels:
+  app.kubernetes.io/part-of: bank-churn-mlops
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  - pdb.yaml
+  - networkpolicy.yaml
+  - cronjobs.yaml
+
+images:
+  - name: ghcr.io/emmanuelmassawe/bank-churn-api
+    newTag: latest

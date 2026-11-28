@@ -1,0 +1,106 @@
+name: CT — continuous training
+
+# Scheduled retraining. This is the cold path: it costs minutes and never runs
+# inside a request. The job is deliberately safe to run on a schedule — it
+# no-ops unless monitoring reported drift, and the cooldown/daily cap still
+# apply (ADR-008).
+
+on:
+  schedule:
+    - cron: "0 2 * * *"      # 02:00 UTC daily
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Retrain even without a drift signal"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ct-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  retrain:
+    name: Monitor, retrain and gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      # The model registry and the prediction log are the two pieces of state.
+      # Both are restored between runs so a retrain compares against the same
+      # champion and the same fixed holdout.
+      - name: Restore model registry and monitoring state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/mlflow.db
+            ${{ github.workspace }}/mlruns
+            data/monitoring
+          key: ct-state-${{ github.run_id }}
+          restore-keys: |
+            ct-state-
+
+      - name: Download dataset
+        run: python scripts/download_data.py --mode synthetic
+
+      - name: Bootstrap champion if there is none
+        run: |
+          python - <<'PY'
+          from src.registry import get_alias_versions
+          from src.train_flow import setup_mlflow
+          setup_mlflow()
+          if not get_alias_versions().get("champion"):
+              print("no champion; bootstrapping")
+              from src.train_flow import train
+              train(set_champion=True)
+          else:
+              print("champion present")
+          PY
+        env:
+          MLFLOW_TRACKING_URI: sqlite:///${{ github.workspace }}/mlflow.db
+
+      - name: Monitor
+        continue-on-error: true      # exit code 10 means "retrain", not "error"
+        run: python -m src.cli monitor
+        env:
+          MLFLOW_TRACKING_URI: sqlite:///${{ github.workspace }}/mlflow.db
+
+      - name: Retrain and gate
+        id: retrain
+        run: |
+          python scripts/retrain.py ${{ inputs.force && '--force' || '' }} --json | tee retrain.json
+        env:
+          MLFLOW_TRACKING_URI: sqlite:///${{ github.workspace }}/mlflow.db
+
+      - name: Summarise
+        if: always()
+        run: python scripts/ci_summary.py retrain.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save registry and monitoring state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ github.workspace }}/mlflow.db
+            ${{ github.workspace }}/mlruns
+            data/monitoring
+          key: ct-state-${{ github.run_id }}
+
+      - name: Upload the gate verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrain-report
+          path: |
+            retrain.json
+            reports/
+          if-no-files-found: ignore

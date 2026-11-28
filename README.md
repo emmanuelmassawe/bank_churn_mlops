@@ -3,13 +3,90 @@ Complete MLOps System: Bank Customer Churn Prediction with Prefect, MLFlow, Fast
 
 # Bank Customer Churn Prediction — End-to-End MLOps Pipeline
 
-[![CI/CD](https://img.shields.io/github/actions/workflow/status/emmanuelmassawe200/bank-churn-mlops/ci-cd.yml?branch=main&label=CI%2FCD&logo=github-actions)](https://github.com/emmanuelmassawe200/bank-churn-mlops/actions)
+[![CI](https://img.shields.io/github/actions/workflow/status/emmanuelmassawe/bank_churn_mlops/ci.yml?branch=main&label=CI&logo=github-actions)](https://github.com/emmanuelmassawe/bank_churn_mlops/actions)
+[![CT](https://img.shields.io/github/actions/workflow/status/emmanuelmassawe/bank_churn_mlops/ct.yml?branch=main&label=CT&logo=github-actions)](https://github.com/emmanuelmassawe/bank_churn_mlops/actions)
 [![Docker Pulls](https://img.shields.io/docker/pulls/emmanuely2000/bank-churn-api?logo=docker)](https://hub.docker.com/r/emmanuely2000/bank-churn-api)
 [![MLflow](https://img.shields.io/badge/MLflow-tracked-blue?logo=mlflow)](https://dagshub.com/emmanuelmassawe200/bank_churn_mlops)
 [![Python](https://img.shields.io/badge/python-3.11-blue?logo=python)](https://python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > A production-grade MLOps system that predicts bank customer churn — built with the full lifecycle in mind: data versioning, experiment tracking, automated training, model serving, containerization, and CI/CD.
+
+---
+
+## Required secrets
+
+CI needs **nothing** — it is offline and runs on a fork PR with no credentials.
+That is deliberate. CD and the optional integrations need these, set under
+*Settings → Secrets and variables → Actions*:
+
+| Secret | Used by | Required | What it is |
+|---|---|---|---|
+| `GITHUB_TOKEN` | `cd.yml` | automatic | Provided by GitHub; pushes the image to GHCR and attests provenance. |
+| `KUBECONFIG_STAGING` | `cd.yml` | yes, for deploys | Base64 of a kubeconfig with write access to the staging cluster. `cd.yml` fails with a clear message when it is absent. |
+| `KUBECONFIG_PRODUCTION` | `cd.yml` | yes, for deploys | Same, for production. Only used on a `v*` tag or a manual dispatch. |
+| `MLFLOW_TRACKING_USERNAME` | `ct.yml`, runtime | only for DagsHub/remote MLflow | Basic-auth user for the tracking server. |
+| `MLFLOW_TRACKING_PASSWORD` | `ct.yml`, runtime | only for DagsHub/remote MLflow | Token/password for the tracking server. |
+| `ADMIN_TOKEN` | runtime | yes, for admin API | Bearer token for `/v1/admin/*`. Without it those routes return 503 rather than being open. Set it in the cluster Secret, not here. |
+
+Locally, copy `.env.example` to `.env`; nothing is read from a committed file.
+
+> These are the only secrets the repository references. A test
+> (`tests/unit/test_workflows.py`) fails if a workflow starts using one that is
+> not documented in this table.
+
+
+---
+
+## What this system does
+
+A churn model that notices when it has gone stale, retrains itself, and proves the
+new model is better before a customer sees it — or refuses to and keeps serving
+the old one.
+
+```
+drift detected → retrain → quality gate → shadow → canary 5→25→50→100% → promote
+                                                                ↘ regression → auto-rollback
+```
+
+- **Hot path** (milliseconds): validate → predict → log. Never waits for a retrain.
+- **Cold path** (scheduled): drift → decide → retrain → gate → shadow → canary.
+
+The result that justifies the design: **concept drift detected with data drift at
+0.000** — inputs unchanged, live recall fallen from 0.384 to 0.175. A monitor that
+only watches inputs would have reported "all clear" while the model missed most of
+the customers about to leave.
+
+## Documentation
+
+| document | for |
+|---|---|
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | C4 diagrams, the retrain sequence, hexagonal shape |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | 10 ADRs, each with the measurement that decided it |
+| [`RUNBOOK.md`](RUNBOOK.md) | what to do when it breaks, at 3 a.m. |
+| [`docs/API_DESIGN.md`](docs/API_DESIGN.md) | endpoints, contracts, versioning policy |
+| [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) | measured latency, and the 13.5x fix |
+| [`docs/COST.md`](docs/COST.md) | $0.000000071 per prediction; what actually costs money |
+| [`docs/DEMO.md`](docs/DEMO.md) | a 12-minute walkthrough |
+| [`docs/MWONGOZO_SW.md`](docs/MWONGOZO_SW.md) | the full guide in Swahili |
+| [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | every claim with the command and its output |
+| [`docs/INTERVIEW_NOTES.md`](docs/INTERVIEW_NOTES.md) | the bugs, the trade-offs, what I would not claim |
+
+## Honest limits
+
+Stated here rather than buried, because a portfolio project that only claims
+successes is not evidence of engineering judgement:
+
+- **Docker, kubectl and kind were not available** in the environment this was
+  built in. The Kubernetes manifests are statically checked (probe paths must
+  exist in the OpenAPI schema; CronJob commands must be real CLI subcommands) but
+  have **never been applied to a real cluster**. `docs/VERIFICATION.md` marks
+  every such step `NOT RUN HERE`.
+- **The data is synthetic.** It has the same shape as the customer-churn dataset,
+  but the metrics validate the pipeline, not the modelling.
+- **Performance was measured on 2 vCPU.** The shape of the curve transfers; the
+  absolute numbers do not.
+
 
 ---
 

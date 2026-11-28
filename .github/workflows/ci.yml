@@ -1,0 +1,199 @@
+name: CI
+
+# Fast, offline, no secrets. Every job here must pass on a fork PR from a user
+# with no credentials at all — that is the constraint that keeps this pipeline
+# honest.
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  # Tests never contact a registry or a tracking server; these keep any stray
+  # client from trying.
+  MLFLOW_TRACKING_URI: "sqlite:///${{ github.workspace }}/ci-mlflow.db"
+  SKIP_MODEL_LOAD: "1"
+
+jobs:
+  quality:
+    name: Lint and format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Install
+        run: pip install -r requirements-dev.txt
+      - name: Ruff lint
+        run: ruff check src api scripts tests flows
+      - name: Ruff format
+        run: ruff format --check src api scripts tests flows
+
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install
+        run: pip install -r requirements-dev.txt
+      - name: Unit and integration tests
+        # No dataset is downloaded here on purpose: the suite generates its own
+        # fixtures. A skipped test would hide a whole layer (the registry tests
+        # once skipped and CI never touched MLflow at all), so any skip fails the
+        # build unless it is explicitly allowed below.
+        run: |
+          set -o pipefail
+          pytest tests -q -rs --cov=src --cov=api --cov-report=term-missing \
+            | tee /tmp/pytest.txt
+
+      - name: Fail if any test was skipped
+        if: success()
+        run: |
+          if grep -q "^SKIPPED" /tmp/pytest.txt; then
+            echo "::error::Tests were skipped — generate a fixture instead of skipping:"
+            grep "^SKIPPED" /tmp/pytest.txt
+            exit 1
+          fi
+          echo "no skips"
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.python }}
+          path: .coverage
+          if-no-files-found: ignore
+
+  contracts:
+    name: OpenAPI and schema contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Install
+        run: pip install -r requirements-dev.txt
+      - name: Environment
+        run: |
+          python -V
+          pip list --format=columns | grep -Ei 'pytest|pandas|numpy|scikit|mlflow|fastapi|evidently' || true
+          git log -1 --oneline
+      - name: Schema is the single source of truth
+        # Errors are echoed with ::error:: so they surface as an annotation. The
+        # annotation API is the one channel that always works here, and a bare
+        # exit code 2 with no message has cost several CI cycles.
+        run: |
+          set +e
+          pytest tests/unit/test_schema.py tests/integration/test_api_v1.py -rA > /tmp/contracts.txt 2>&1
+          rc=$?
+          cat /tmp/contracts.txt
+          if [ $rc -ne 0 ]; then
+            # Emit a bounded, single-line error the annotation API can carry.
+            grep -E "^(FAILED|ERROR|E  )" /tmp/contracts.txt | head -8 | while IFS= read -r line; do
+              echo "::error title=contracts::$line"
+            done
+            tail -3 /tmp/contracts.txt | while IFS= read -r line; do
+              echo "::error title=contracts-tail::$line"
+            done
+          fi
+          exit $rc
+
+      - name: Legacy aliases still work
+        run: pytest tests/test_api.py -rA
+      - name: Manifests stay consistent with the code
+        run: pytest tests/unit/test_k8s_manifests.py -rA
+
+  security:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fail on committed credentials
+        run: |
+          # A real credential is an assignment to a *literal* value. Two shapes
+          # are legitimate and must not trip this scan:
+          #   - environment fallbacks: "${ADMIN_TOKEN:-demo-token}"
+          #   - guard tests and fixtures that name the placeholder on purpose
+          if grep -rnE \
+            '(MLFLOW_TRACKING_PASSWORD|DAGSHUB_TOKEN|ADMIN_TOKEN|AWS_SECRET_ACCESS_KEY)[[:space:]]*[=:][[:space:]]*["'"'"']?[A-Za-z0-9/+_-]{16,}' \
+            --include='*.py' --include='*.yaml' --include='*.yml' --include='*.sh' \
+            --exclude-dir=.git . \
+            | grep -v '\${' \
+            | grep -vE '^./tests/'; then
+            echo "::error::A credential-looking literal is committed. Use environment variables."
+            exit 1
+          fi
+
+          # Placeholders must never reach executable code (they belong in .example files).
+          if grep -rn "REPLACE_ME" --include='*.py' --include='*.sh' --exclude-dir=tests .; then
+            echo "::error::Placeholder left in executable code."
+            exit 1
+          fi
+
+          echo "No credentials found."
+
+      - name: No dataset or model artifacts committed
+        run: |
+          if git ls-files | grep -E '\.(parquet|pkl|joblib|db)$'; then
+            echo "::error::Binary artifacts must not be committed."
+            exit 1
+          fi
+          echo "Working tree is clean of artifacts."
+
+  docker:
+    name: Image builds and serves
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: churn-api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # Proves the image actually starts and answers a probe. A build that
+      # succeeds but cannot boot is the failure this job exists to catch.
+      - name: Smoke test /healthz
+        run: |
+          docker run -d --name smoke -p 8000:8000 churn-api:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/healthz >/dev/null 2>&1; then
+              echo "healthz responded after ${i} attempts"
+              curl -s http://localhost:8000/healthz
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Container never answered /healthz"
+          docker logs smoke
+          exit 1
+      - name: Show logs on failure
+        if: failure()
+        run: docker logs smoke || true
+      - name: Clean up
+        if: always()
+        run: docker rm -f smoke || true
