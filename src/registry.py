@@ -23,11 +23,20 @@ def client() -> MlflowClient:
 
 
 def _version_of(client_: MlflowClient, alias: str) -> str | None:
+    """Return the version an alias points at, or None when there is no such alias.
+
+    Only "alias not found" means None. Swallowing every MlflowException hides a
+    401, a missing model name and a network failure behind the same None — which
+    is how a permission problem can look like "this model was never promoted".
+    """
     try:
         mv = client_.get_model_version_by_alias(config.MODEL_NAME, alias)
         return mv.version
-    except MlflowException:
-        return None
+    except MlflowException as exc:
+        message = str(exc).lower()
+        if "not found" in message and "alias" in message:
+            return None
+        raise
 
 
 def get_alias_versions() -> dict[str, str | None]:

@@ -87,6 +87,11 @@ The API loads `models:/bank-churn-model@champion`. On DagsHub, version 1's
 **Aliases column is empty**, so the lookup fails even with valid credentials and
 a correct URI.
 
+You can recognise this one from the 503 body without opening DagsHub. MLflow
+reports a missing alias as `INVALID_PARAMETER_VALUE`, and a missing *model* as
+`RESOURCE_DOES_NOT_EXIST` — so if the message says **`INVALID_PARAMETER_VALUE`**,
+the registry was reached, the model is there, and it was simply never promoted:
+
 Fix it from the repo root, with a token that has write access:
 
 ```bash

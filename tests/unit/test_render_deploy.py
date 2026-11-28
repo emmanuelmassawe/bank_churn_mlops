@@ -236,6 +236,52 @@ def test_a_missing_tracking_uri_is_explained_in_the_load_error(monkeypatch):
     assert "sqlite:" in explained
 
 
+def test_a_missing_champion_alias_is_explained_as_an_unpromoted_model(monkeypatch):
+    """The live deploy's actual 503: the model exists, the alias does not.
+
+    MLflow reports a missing alias as INVALID_PARAMETER_VALUE. If that reads as
+    a generic bad request, the operator wastes a day on URI and token hunting
+    for what is a one-command registry fix. A missing *model* is a different
+    error code, so this branch can name the right cause.
+    """
+    from api.app import _explain_load_failure
+
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "https://dagshub.com/u/r.mlflow")
+    explained = _explain_load_failure(Exception("Registered model alias champion not found."))
+    assert "champion" in explained
+    assert "promote" in explained
+    # The exact command, so the fix is copy-pasteable.
+    assert "python -m src.cli promote --version 1" in explained
+    assert "set_registered_model_alias" in explained
+
+
+def test_a_bare_invalid_parameter_value_still_points_at_the_alias(monkeypatch):
+    """What the container actually logged: the error code alone, no message.
+
+    This is the string the user pasted from the 503 body. The code by itself
+    means "alias not found" for this call site, so it must not fall through to
+    the generic text.
+    """
+    from api.app import _explain_load_failure
+
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "https://dagshub.com/u/r.mlflow")
+    explained = _explain_load_failure(
+        Exception("INVALID_PARAMETER_VALUE: Response: {'error_code': 'INVALID_PARAMETER_VALUE'}")
+    )
+    assert "champion" in explained
+    assert "promote" in explained
+
+
+def test_other_mlflow_errors_are_not_mistaken_for_a_missing_alias(monkeypatch):
+    """A 401 must never be reported as "no alias", or the fix is wrong."""
+    from api.app import _explain_load_failure
+
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "https://dagshub.com/u/r.mlflow")
+    explained = _explain_load_failure(Exception("API request failed with error code 401 != 200"))
+    assert "MLFLOW_TRACKING_USERNAME" in explained
+    assert "promote" not in explained
+
+
 def test_the_blueprint_does_not_silently_keep_a_stale_tracking_uri(render: dict):
     """`sync: false` is what stops a dashboard value surviving a blueprint apply.
 

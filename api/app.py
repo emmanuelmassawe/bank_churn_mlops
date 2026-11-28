@@ -108,6 +108,31 @@ def _explain_load_failure(exc: BaseException) -> str:
     message = str(exc)
     lowered = message.lower()
 
+    # A missing alias is the most common state of a fresh registry: the model
+    # versions exist, but nothing has been promoted. MLflow reports it as
+    #   INVALID_PARAMETER_VALUE: Registered model alias champion not found.
+    # which names neither the model nor the fix, and reads like a bad request
+    # rather than "this model was never promoted".
+    # `INVALID_PARAMETER_VALUE` from the registry is, in practice, this one case:
+    # the model exists and the alias does not. A missing model reports
+    # RESOURCE_DOES_NOT_EXIST instead. Both were confirmed against MLflow 3.18:
+    #   models:/probe-model@nosuchalias      -> INVALID_PARAMETER_VALUE
+    #   models:/nonexistent-model@champion   -> RESOURCE_DOES_NOT_EXIST
+    alias_missing = ("alias" in lowered and "not found" in lowered) or (
+        "invalid_parameter_value" in lowered and "alias" not in lowered
+    )
+    if alias_missing:
+        model = os.getenv("MODEL_NAME", config.MODEL_NAME)
+        alias = config.CHAMPION_ALIAS
+        return (
+            f"Model '{model}' exists but has no '@{alias}' alias, so there is "
+            "nothing to serve. Promote a version first:\n"
+            "  python -m src.cli promote --version 1\n"
+            "or set it directly with MlflowClient().set_registered_model_alias("
+            f"'{model}', '{alias}', <version>). "
+            "Original error: " + message
+        )
+
     if "401" in message or "unauthorized" in lowered or "authentication" in lowered:
         uri = os.getenv("MLFLOW_TRACKING_URI", "")
         host = "the configured tracking server"

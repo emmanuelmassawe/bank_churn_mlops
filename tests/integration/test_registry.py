@@ -133,3 +133,36 @@ def test_promote_of_unknown_version_raises(trained):
 
     with pytest.raises((ValueError, MlflowException)):
         promote(version="999999")
+
+
+def test_a_missing_alias_reads_as_none_rather_than_an_error(trained):
+    """The normal state of a fresh registry, and the state the deploy was in.
+
+    There is no @champion alias until something is promoted, so a lookup is
+    allowed to say "nothing here" instead of raising.
+    """
+    from src.registry import _version_of, client
+
+    assert _version_of(client(), "no-such-alias-anywhere") is None
+
+
+def test_a_permission_error_is_not_swallowed_as_a_missing_alias(trained):
+    """`_version_of` used to return None for every MlflowException.
+
+    That made a 401 indistinguishable from "never promoted": the operator is
+    sent to fix the wrong thing. Only "alias not found" may become None.
+    """
+    from mlflow.exceptions import MlflowException
+    from mlflow.protos.databricks_pb2 import PERMISSION_DENIED
+
+    from src import registry as registry_module
+
+    class DeniedClient:
+        def get_model_version_by_alias(self, name, alias):
+            raise MlflowException(
+                "API request failed with error code 401 != 200",
+                error_code=PERMISSION_DENIED,
+            )
+
+    with pytest.raises(MlflowException):
+        registry_module._version_of(DeniedClient(), "champion")
