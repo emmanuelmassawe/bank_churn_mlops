@@ -1,0 +1,20 @@
+# Every `uses:` reference in .github/workflows, verified against the upstream
+# repository with `gh api repos/<owner>/<repo>/git/ref/tags/<ref>`.
+#
+# Why this file exists: an action tag that does not exist fails the job during
+# setup, before a single step runs. There is no step to look at and no stack
+# trace — just a dead job. `trivy-action@0.28.0` (the tag is `v0.28.0`) broke the
+# CD pipeline on main that way while CI stayed green, because CI never runs cd.yml.
+#
+# When you bump an action: check the tag, update the workflow, update this file.
+# tests/unit/test_action_pins.py keeps the two in sync, offline.
+actions/cache@v4
+actions/checkout@v4
+actions/setup-python@v5
+actions/upload-artifact@v4
+aquasecurity/trivy-action@v0.28.0
+azure/setup-kubectl@v4
+docker/build-push-action@v6
+docker/login-action@v3
+docker/metadata-action@v5
+docker/setup-buildx-action@v3
