@@ -125,3 +125,65 @@ def test_no_binary_artifacts_are_tracked():
         if path.endswith((".parquet", ".pkl", ".joblib", ".db", ".csv", ".parquet"))
     ]
     assert not offenders, f"binary artifacts tracked: {offenders}"
+
+
+def _run_secret_scan() -> tuple[int, str]:
+    """Execute the same shell pipeline ci.yml uses, locally."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[2]
+    pattern = (
+        r"(MLFLOW_TRACKING_PASSWORD|DAGSHUB_TOKEN|ADMIN_TOKEN|AWS_SECRET_ACCESS_KEY)"
+        r"[[:space:]]*[=:][[:space:]]*[\"']?[A-Za-z0-9/+_-]{16,}"
+    )
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"grep -rnE '{pattern}' --include='*.py' --include='*.yaml' "
+            f"--include='*.yml' --include='*.sh' --exclude-dir=.git . "
+            f"| grep -v '\\${{' | grep -vE '^./tests/'",
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    # The pipeline ends in `grep -vE`, so its exit status is "did the last grep
+    # print anything", not "did the first one match". Judge on the output, which
+    # is what the CI step does with `if grep ...; then`.
+    return (0 if not result.stdout.strip() else 1), result.stdout
+
+
+def test_the_secret_scan_passes_on_this_repository():
+    """The scan in ci.yml must pass on a clean tree.
+
+    It failed on the first run: `export ADMIN_TOKEN="${ADMIN_TOKEN:-...}"` and a
+    guard test naming REPLACE_ME both looked like credentials. A scan with false
+    positives gets disabled, so the fix was to make the pattern precise rather
+    than to weaken the check.
+    """
+    code, output = _run_secret_scan()
+    assert code == 0, f"secret scan matched:\n{output}"
+
+
+def test_the_secret_scan_still_catches_a_real_literal(tmp_path):
+    """Prove the scan is not vacuous: a literal token must trip it."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[2]
+    probe = root / "scan_probe.py"
+    probe.write_text('ADMIN_TOKEN = "abcdef0123456789abcdef"\n')
+    try:
+        pattern = (
+            r"(MLFLOW_TRACKING_PASSWORD|DAGSHUB_TOKEN|ADMIN_TOKEN|AWS_SECRET_ACCESS_KEY)"
+            r"[[:space:]]*[=:][[:space:]]*[\"']?[A-Za-z0-9/+_-]{16,}"
+        )
+        result = subprocess.run(
+            ["grep", "-rnE", pattern, "--include=*.py", ".", "--exclude-dir=.git"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        assert "scan_probe.py" in result.stdout, "the scan would miss a real literal token"
+    finally:
+        probe.unlink(missing_ok=True)

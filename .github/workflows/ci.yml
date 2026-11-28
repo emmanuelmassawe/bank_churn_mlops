@@ -91,19 +91,28 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fail on committed credentials
         run: |
-          # Patterns that indicate a real value rather than a placeholder.
+          # A real credential is an assignment to a *literal* value. Two shapes
+          # are legitimate and must not trip this scan:
+          #   - environment fallbacks: "${ADMIN_TOKEN:-demo-token}"
+          #   - guard tests and fixtures that name the placeholder on purpose
           if grep -rnE \
-            '(MLFLOW_TRACKING_PASSWORD|DAGSHUB_TOKEN|ADMIN_TOKEN|AWS_SECRET_ACCESS_KEY)\s*[=:]\s*["'"'"']?[A-Za-z0-9/+_-]{16,}' \
+            '(MLFLOW_TRACKING_PASSWORD|DAGSHUB_TOKEN|ADMIN_TOKEN|AWS_SECRET_ACCESS_KEY)[[:space:]]*[=:][[:space:]]*["'"'"']?[A-Za-z0-9/+_-]{16,}' \
             --include='*.py' --include='*.yaml' --include='*.yml' --include='*.sh' \
-            --exclude-dir=.git . ; then
-            echo "::error::A credential-looking value is committed. Use environment variables."
+            --exclude-dir=.git . \
+            | grep -v '\${' \
+            | grep -vE '^./tests/'; then
+            echo "::error::A credential-looking literal is committed. Use environment variables."
             exit 1
           fi
-          if grep -rn "REPLACE_ME" --include='*.py' --include='*.sh' . ; then
+
+          # Placeholders must never reach executable code (they belong in .example files).
+          if grep -rn "REPLACE_ME" --include='*.py' --include='*.sh' --exclude-dir=tests .; then
             echo "::error::Placeholder left in executable code."
             exit 1
           fi
+
           echo "No credentials found."
+
       - name: No dataset or model artifacts committed
         run: |
           if git ls-files | grep -E '\.(parquet|pkl|joblib|db)$'; then

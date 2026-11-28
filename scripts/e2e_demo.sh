@@ -27,7 +27,7 @@ export MLFLOW_TRACKING_URI="${MLFLOW_TRACKING_URI:-sqlite:///$WORK/mlflow.db}"
 export MONITORING_DIR="${MONITORING_DIR:-$WORK/monitoring}"
 export REPORTS_DIR="${REPORTS_DIR:-$WORK/reports}"
 export SQLITE_PATH="${SQLITE_PATH:-$WORK/predictions.db}"
-export ADMIN_TOKEN="${ADMIN_TOKEN:-demo-admin-token}"
+export ADMIN_TOKEN="${ADMIN_TOKEN:-local-demo-only}"
 
 if [[ $CLEAN == 1 ]]; then
   say "clean slate"
