@@ -94,13 +94,11 @@ jobs:
       - name: Install
         run: pip install -r requirements-dev.txt
       - name: Schema is the single source of truth
-        run: |
-          pytest tests/unit/test_schema.py tests/integration/test_api_v1.py -q
+        run: pytest tests/unit/test_schema.py tests/integration/test_api_v1.py -rA
       - name: Legacy aliases still work
-        run: |
-          pytest tests/test_api.py -q
+        run: pytest tests/test_api.py -rA
       - name: Manifests stay consistent with the code
-        run: pytest tests/unit/test_k8s_manifests.py -q
+        run: pytest tests/unit/test_k8s_manifests.py -rA
 
   security:
     name: Secret scan
