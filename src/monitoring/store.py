@@ -293,14 +293,18 @@ def make_store(database_url: str = "", sqlite_path: str = "") -> PredictionStore
     if url.startswith("postgres"):
         # Deliberately loud: silently serving from a local SQLite file while the
         # operator believes Postgres is in use hides a whole class of incidents.
+        from src.monitoring.postgres import PostgresStore
+
+        # The driver is resolved inside PostgresStore.__init__, so the guard has
+        # to wrap construction too — an ImportError there is the same failure.
         try:
-            from src.monitoring.postgres import PostgresStore
-        except ImportError as exc:  # pragma: no cover
+            return PostgresStore(url)
+        except ImportError as exc:  # pragma: no cover - depends on the host
             raise RuntimeError(
-                "DATABASE_URL is set to Postgres but psycopg is not installed. "
-                "Install the 'postgres' extra or unset DATABASE_URL."
+                "DATABASE_URL is set to Postgres but the psycopg driver is not "
+                "installed. Run: pip install 'psycopg[binary]' — or unset "
+                "DATABASE_URL to use the SQLite store."
             ) from exc
-        return PostgresStore(url)
     return SQLiteStore(sqlite_path or SQLITE_PATH)
 
 

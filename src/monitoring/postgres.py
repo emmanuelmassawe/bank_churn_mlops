@@ -20,6 +20,22 @@ from src.monitoring.store import PredictionRecord
 
 logger = logging.getLogger(__name__)
 
+
+def _import_psycopg():
+    """Import psycopg, or explain exactly how to install it.
+
+    A seam (rather than a bare ``import``) so the adapter can be tested without a
+    driver installed — the SQL translation is what rots, not the import.
+    """
+    try:
+        import psycopg
+    except ImportError as exc:
+        raise ImportError(
+            "psycopg[binary] is required for the Postgres store: pip install 'psycopg[binary]'"
+        ) from exc
+    return psycopg
+
+
 SCHEMA_POSTGRES = """
 CREATE TABLE IF NOT EXISTS predictions (
     request_id        TEXT PRIMARY KEY,
@@ -66,12 +82,7 @@ class PostgresStore:
     """``PredictionStore`` backed by Postgres through psycopg 3."""
 
     def __init__(self, url: str) -> None:
-        try:
-            import psycopg
-        except ImportError as exc:  # pragma: no cover - optional dependency
-            raise ImportError("psycopg[binary] is required for the Postgres store") from exc
-
-        self._psycopg = psycopg
+        self._psycopg = _import_psycopg()
         self._url = url
         self._local = threading.local()
         with self._conn() as conn, conn.cursor() as cur:
