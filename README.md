@@ -101,11 +101,15 @@ bank-churn-mlops/
 │   ├── index.html
 │   ├── style.css
 │   └── script.js
+├── tests/
+│   ├── test_api.py
+│   └── test_pipeline.py
 ├── .github/
 │   └── workflows/
 │       └── ci-cd.yml
 ├── Dockerfile
 ├── requirements.txt
+├── .env.example
 └── README.md
 ```
 
@@ -133,14 +137,37 @@ API docs available at [http://localhost:8000/docs](http://localhost:8000/docs)
 git clone https://github.com/emmanuelmassawe200/bank-churn-mlops.git
 cd bank-churn-mlops
 pip install -r requirements.txt
-python api/app.py
+
+# Credentials come from the environment — never hardcoded in the repo
+cp .env.example .env    # then fill in your DagsHub values
+
+python -m uvicorn api.app:app --host 0.0.0.0 --port 8000
 ```
+
+`python api/app.py` also works (it delegates to the same module on port 8000).
 
 **Retrain the model**
 
+Training needs the dataset at `data/customer-churn-Records.csv`. It is
+**not committed** (`*.csv` is gitignored), so download it first:
+
 ```bash
+mkdir -p data
+# place customer-churn-Records.csv in ./data/
+# or point at it directly:
+export DATA_PATH=/absolute/path/to/customer-churn-Records.csv
+
 python src/train_flow.py
 ```
+
+**Run the tests**
+
+```bash
+pip install pytest httpx
+python -m pytest tests -v
+```
+
+The tests stub the MLflow model, so no tracking server or network is required.
 
 ---
 
@@ -161,7 +188,7 @@ Building this end-to-end exposed a few things that tutorials don't usually warn 
 
 **scikit-learn version mismatch** — I trained with scikit-learn 1.8.0 but the Docker base image pulled 1.3.2. The model would load but predictions failed on some estimators. The fix was removing pinned versions from `requirements.txt` and letting pip resolve compatible versions. Lesson: version constraints in ML serving are more fragile than they look.
 
-**Docker and secrets** — Early on I put MLflow credentials directly in the Dockerfile. That bakes them into the image layers and exposes them to anyone who pulls the image. Switched to runtime environment variables via `docker run -e`, which keeps the image clean and shareable.
+**Docker and secrets** — Early on I put MLflow credentials directly in the Dockerfile. That bakes them into the image layers and exposes them to anyone who pulls the image. Switched to runtime environment variables via `docker run -e`, which keeps the image clean and shareable. All credentials now come from the environment (`.env` locally, Docker/GitHub Secrets in CI), and CI fails the build if a hardcoded token creeps back in.
 
 **CORS between frontend and API** — Opening `index.html` directly from the filesystem uses `file://` as the origin, which browsers block when making requests to `localhost`. Added `CORSMiddleware` to FastAPI. Simple fix once you know what's causing it.
 
