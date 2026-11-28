@@ -62,6 +62,14 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
     CMD curl -fsS http://localhost:8000/readyz || exit 1
 
+# Bootstraps a champion when the registry is empty, then serves. The image still
+# ships no model: on Kubernetes the registry is mounted and already holds one, so
+# this is a no-op there. On a single-container host with ephemeral disk it is the
+# difference between a service that can predict and one that answers 503 forever
+# (/v1/model showed "loaded": false on the Render deploy).
+#
+# Set BOOTSTRAP_MODEL=0 to opt out when a registry is provided some other way.
+#
 # exec form so uvicorn receives SIGTERM directly and can drain in-flight requests
 # (the async log writer flushes on lifespan shutdown — see ADR-004).
-CMD ["sh", "-c", "exec uvicorn api.app:app --host 0.0.0.0 --port ${PORT} --workers ${WEB_CONCURRENCY:-2} --timeout-graceful-shutdown 20"]
+CMD ["sh", "-c", "if [ \"${BOOTSTRAP_MODEL:-1}\" = \"1\" ]; then python scripts/bootstrap_model.py || exit 1; fi; exec uvicorn api.app:app --host 0.0.0.0 --port ${PORT} --workers ${WEB_CONCURRENCY:-2} --timeout-graceful-shutdown 20"]

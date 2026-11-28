@@ -241,6 +241,30 @@ python -m uvicorn api.app:app --host 0.0.0.0 --port 8000
 Then open **http://localhost:8000/ui/** — FastAPI serves the demo UI itself, from
 the same origin, so `POST /predict` just works with no configuration.
 
+### The Render deployment runs the API
+
+https://bank-churn-mlops-2jk5.onrender.com — `/docs` for Swagger, `/ui/` for the
+same frontend, `/v1/predict` for the API. `render.yaml` defines it: a Docker
+service with a 1 GB persistent disk at `/data`, because the registry, the
+prediction log and the dataset must outlive a redeploy.
+
+Two things that bit the first deploy, both now handled:
+
+* **The image ships no model**, which is right for Kubernetes (the registry is
+  mounted) and wrong for a single container with ephemeral disk. Nothing
+  populated the registry, so `/v1/model` said `"loaded": false` forever. The
+  container now runs `scripts/bootstrap_model.py` before serving: it trains a
+  first champion only if the registry is empty, and never overwrites a promoted
+  one. Set `BOOTSTRAP_MODEL=0` to opt out.
+* **`MLFLOW_TRACKING_URI` pointed at DagsHub** without working credentials, so
+  every alias lookup returned 401. The blueprint uses the local sqlite registry;
+  `setup_mlflow()` now warns at configuration time when a remote URI has no
+  credentials, instead of letting it surface as a bare 401 later.
+
+`/healthz` is liveness only (no dependencies). `/readyz` is readiness (503 until a
+model is loaded), so Render's health check points at `/healthz` — pointing it at
+`/readyz` would restart the service during the bootstrap.
+
 ### The Vercel deployment is a UI-only demo
 
 https://bank-churn-mlops-beryl.vercel.app hosts the **form**, not the model.
@@ -255,8 +279,8 @@ This is a deployment limitation, not a bug in the app:
 | Vercel runs | nothing. `api/` is the Python package path, not a function directory |
 | The API lives in | the container image / `k8s/`, or your laptop |
 
-To make the hosted form predict, point it at a running API by adding one line
-above the app's `<script>` block:
+The hosted form now calls the Render API by default, so it works as-is. To point
+it somewhere else, add one line above the app's `<script>` block:
 
 ```html
 <script>
