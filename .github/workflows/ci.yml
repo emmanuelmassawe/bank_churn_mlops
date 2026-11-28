@@ -179,7 +179,12 @@ jobs:
       # succeeds but cannot boot is the failure this job exists to catch.
       - name: Smoke test /healthz
         run: |
-          docker run -d --name smoke -p 8000:8000 churn-api:ci
+          # BOOTSTRAP_MODEL=0: this container has no registry, and its job is to
+          # prove the image serves, not to train. Without the opt-out the boot
+          # script fails on the missing MLFLOW_TRACKING_URI and uvicorn never
+          # starts — which is a real failure mode, so the bootstrap handles it
+          # too (see scripts/bootstrap_model.py).
+          docker run -d --name smoke -p 8000:8000 -e BOOTSTRAP_MODEL=0 churn-api:ci
           for i in $(seq 1 30); do
             if curl -fsS http://localhost:8000/healthz >/dev/null 2>&1; then
               echo "healthz responded after ${i} attempts"

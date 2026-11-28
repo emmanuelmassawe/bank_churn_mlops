@@ -1118,24 +1118,28 @@
       updateSlider(document.getElementById("satisfactionScore"));
 
       /* ─── API config ─────────────────────────── */
-      // Same-origin by default. Override when the frontend is served
-      // separately from the API (e.g. set to your Render URL).
-      // Same-origin works when FastAPI serves this page at /ui/. On a static
-      // host (Vercel) there is no same-origin API, so the browser gets a 404
-      // from the static site itself — which is exactly what happened. The empty
-      // string is therefore only right for file:// and for a host that actually
-      // proxies the API; a bare static deploy must set CHURN_API_BASE_URL.
+      // Where the model is served when this page is NOT served by FastAPI.
+      // A static host (Vercel) has no /v1/predict of its own, so without a
+      // default the deployed page can only ever show an error — which is what
+      // it did, twice.
+      const DEFAULT_API_BASE_URL = "https://bank-churn-mlops-2jk5.onrender.com";
+
+      // Precedence:
+      //   1. window.CHURN_API_BASE_URL — explicit override, e.g. a self-hosted API
+      //   2. "" — same origin, when FastAPI serves this page at /ui/
+      //   3. DEFAULT_API_BASE_URL — a static host, where same-origin has no API
+      //
+      // The signal is the port: a dev server or FastAPI listens on one, a static
+      // host serves on 443/80. That keeps /ui/ and `npx serve` working offline
+      // while giving the deployed page a working backend.
       const API_BASE_URL =
         window.CHURN_API_BASE_URL ??
-        (location.protocol === "file:" ? "http://localhost:8000" : "");
+        (location.protocol === "file:" || !location.port ? DEFAULT_API_BASE_URL : "");
 
       // A same-origin fetch that returns 404 came from the static host, not the
-      // API. Say so plainly instead of reporting "HTTP 404".
-      //
-      // Kept to one short sentence: this string is interpolated into a <p> with
-      // no white-space handling, so a wrapped multi-line literal rendered as a
-      // sentence cut off mid-word in the browser. The detail lives in the tips
-      // below, as separate elements that wrap properly.
+      // API. Say so plainly instead of reporting "HTTP 404". One short sentence:
+      // this is interpolated into a <p> with no white-space handling, so a
+      // wrapped literal renders as a sentence cut off mid-word.
       const CONFIG_HINT = API_BASE_URL
         ? null
         : "No API is configured for this page — it is a static deploy with no " +
@@ -1171,11 +1175,14 @@
             EstimatedSalary: parseFloat(
               document.getElementById("estimatedSalary").value,
             ),
-            Satisfaction_Score: parseFloat(
+            // Canonical schema names, spaces included. The underscore forms are
+            // accepted only as a populate_by_name alias, so a deploy without that
+            // alias rejects them with 422. See src/schema.py:API_TO_CSV.
+            "Satisfaction Score": parseFloat(
               document.getElementById("satisfactionScore").value,
             ),
-            Card_Type: document.getElementById("cardType").value,
-            Point_Earned: parseFloat(
+            "Card Type": document.getElementById("cardType").value,
+            "Point Earned": parseFloat(
               document.getElementById("pointEarned").value,
             ),
           };
@@ -1183,7 +1190,7 @@
           let verdict;
           let res = null;   // declared here so the catch block can inspect it
           try {
-            res = await fetch(`${API_BASE_URL}/predict`, {
+            res = await fetch(`${API_BASE_URL}/v1/predict`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ data: [payload] }),
@@ -1309,7 +1316,7 @@
           </div>
           <div class="metric">
             <span class="metric-lbl">Satisfaction</span>
-            <span class="metric-val">${payload.Satisfaction_Score} / 5</span>
+            <span class="metric-val">${payload["Satisfaction Score"]} / 5</span>
           </div>
         </div>
 

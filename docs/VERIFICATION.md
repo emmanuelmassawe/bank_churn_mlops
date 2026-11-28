@@ -1021,3 +1021,87 @@ ruff     All checks passed!
 Still **NOT VERIFIED**: the Vercel deployment itself. `vercel.com` is outside this
 sandbox's allowlist; the page is exercised in jsdom, which is not a browser but
 does catch wrong keys, broken template literals and scope errors.
+
+---
+
+## Phase 17 — the Render backend was up and could not predict
+
+Given the backend URL, the first checks looked healthy:
+
+```
+GET /healthz   {"status": "alive"}
+GET /          {"status": "running ✅"}
+GET /ui/       200, the form renders
+GET /docs      OpenAPI 1.1.0
+```
+
+But it could not answer a prediction. **Three independent faults**, each
+sufficient on its own — which is why fixing one would not have been enough.
+
+### 1. No model — and this one was invisible from `/healthz`
+
+```
+GET /v1/model   {"champion": {"loaded": false}}
+GET /readyz     503
+```
+
+The image ships no model on purpose. That is correct for Kubernetes, where the
+registry is mounted and a rollout waits for readiness. On a single container with
+an ephemeral filesystem **nothing ever populated the registry**, so `/readyz`
+answered 503 forever while `/healthz` kept saying alive. A service that looks
+healthy and can never serve is the worst of both.
+
+### 2. A 401 from DagsHub
+
+```
+GET /health  {"status": "degraded ⚠️", "model_loaded": false,
+              "error": "API request to endpoint /api/2.0/mlflow/registered-models/alias
+                        failed with error code 401 != 200"}
+```
+
+`MLFLOW_TRACKING_URI` pointed at DagsHub and the credentials did not work. This is
+also why `/readyz` could not be read at all. `setup_mlflow()` now warns at
+configuration time when a remote URI has no credentials, instead of letting it
+surface as a bare 401 from a tracking host several layers down.
+
+### 3. `Satisfaction Score`, not `Satisfaction_Score`
+
+The deployed OpenAPI declared:
+
+```
+"Satisfaction Score"   "Card Type"   "Point Earned"
+```
+
+The UI sent the underscore form. Those are accepted **only** through the
+`populate_by_name` alias, so any build without that alias answers 422 for every
+submission. The canonical names are now used, and the deprecated `/predict` route
+was replaced with `/v1/predict`.
+
+### Fixes
+
+| | |
+|---|---|
+| `render.yaml` | Docker service, 1 GB disk at `/data`, one worker, all three paths under the mount |
+| `scripts/bootstrap_model.py` | trains a champion only when the registry is empty; never overwrites a promoted one; fails the boot instead of serving 503s |
+| Dockerfile `CMD` | runs the bootstrap behind `BOOTSTRAP_MODEL` (default on) |
+| `setup_mlflow()` | warns about a remote URI with no credentials |
+| UI | canonical field names, `/v1/predict`, and the Render API as the default for a static host |
+
+### Verified
+
+```
+bootstrap, empty registry    champion v1 created
+bootstrap, second boot       4s, "already has a champion", no retrain
+Dockerfile CMD               bootstrap runs; BOOTSTRAP_MODEL=0 skips it
+POST /v1/predict (spaces)    200, probability 0.29857
+POST /v1/predict (underscores) 200 — the alias still works, additive
+UI against a real API        "Low Churn Risk … 29.9% … Active Member Yes, Satisfaction 2 / 5"
+jsdom, four origins          Vercel→Render, /ui/→same-origin, override wins, file://→Render
+pytest                       299 passed
+```
+
+**NOT VERIFIED**: the Render redeploy. Applying the blueprint is a dashboard
+action, so the fix is committed and the steps are in `docs/RENDER_DEPLOY.md`, but
+the running service still has the old configuration until it is re-applied. The
+container-level behaviour is covered by `tests/unit/test_render_deploy.py`, which
+checks the intent statically — not by a live redeploy.

@@ -87,6 +87,23 @@ def setup_mlflow() -> None:
         if v := os.getenv(key):
             os.environ[key] = v
 
+    # A remote tracking server with no credentials does not fail here — it fails
+    # later, deep inside the first registry call, as a bare 401 from the tracking
+    # host. That is how the Render deploy reported it:
+    #   "registered-models/alias failed with error code 401 != 200"
+    # Name the cause at the point of configuration instead.
+    remote = uri.startswith(("http://", "https://"))
+    if remote and not (
+        os.getenv("MLFLOW_TRACKING_USERNAME") and os.getenv("MLFLOW_TRACKING_PASSWORD")
+    ):
+        logger.warning(
+            "MLFLOW_TRACKING_URI=%s is remote but MLFLOW_TRACKING_USERNAME/"
+            "MLFLOW_TRACKING_PASSWORD are not both set; registry calls will "
+            "fail with 401. Set both, or point MLFLOW_TRACKING_URI at a local "
+            "sqlite registry (sqlite:////data/mlflow.db).",
+            uri,
+        )
+
 
 def load_dataset(path: str | Path | None = None) -> pd.DataFrame:
     """Load and clean the raw CSV."""
