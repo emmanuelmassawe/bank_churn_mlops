@@ -68,10 +68,18 @@ def test_no_action_reference_is_floating():
         )
 
 
-def test_known_good_references_survive():
-    """Guard against a fix-by-deletion: the scanner must stay pinned to a tag."""
-    refs = {f"{repo}@{ref}" for _, repo, ref in _references()}
-    assert "aquasecurity/trivy-action@v0.28.0" in refs, (
-        "the trivy action must stay pinned to an existing tag (v0.28.0, with the "
-        "leading v); 0.28.0 does not exist and fails at job setup"
-    )
+def test_the_image_scanner_is_not_removed():
+    """Guard against a fix-by-deletion: dropping the scan is not a fix.
+
+    The scan was briefly pointed at tag v0.28.0, which resolves but whose own
+    dependency (setup-trivy v0.2.1) had been deleted upstream. It is pinned by
+    commit now, so either a valid tag or a 40-hex commit is acceptable here.
+    """
+    refs = [(repo, ref) for _, repo, ref in _references()]
+    pins = [ref for repo, ref in refs if repo == "aquasecurity/trivy-action"]
+    assert pins, "the image scan step was removed; a vulnerability scan is required"
+    for pin in pins:
+        assert re.fullmatch(r"[0-9a-f]{40}", pin) or pin.startswith("v"), (
+            f"trivy-action@{pin} must be a commit SHA or a *v*-prefixed tag; "
+            "a bare version like 0.28.0 does not resolve"
+        )

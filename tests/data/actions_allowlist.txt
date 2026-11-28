@@ -6,13 +6,17 @@
 # trace — just a dead job. `trivy-action@0.28.0` (the tag is `v0.28.0`) broke the
 # CD pipeline on main that way while CI stayed green, because CI never runs cd.yml.
 #
+# trivy-action is pinned by commit rather than tag: tag v0.28.0 referenced
+# aquasecurity/setup-trivy@v0.2.1, which no longer exists, so the job died during
+# setup. A tag can be moved or deleted; a commit cannot.
+#
 # When you bump an action: check the tag, update the workflow, update this file.
 # tests/unit/test_action_pins.py keeps the two in sync, offline.
 actions/cache@v4
 actions/checkout@v4
 actions/setup-python@v5
 actions/upload-artifact@v4
-aquasecurity/trivy-action@v0.28.0
+aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
 azure/setup-kubectl@v4
 docker/build-push-action@v6
 docker/login-action@v3
