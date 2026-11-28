@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import pytest
 
 from src.orchestration import ShadowResult, canary_verdict, evaluate_shadow
@@ -452,7 +454,7 @@ def loop(monkeypatch):
 
     class _Result:
         version = "7"
-        metrics = {"roc_auc": 0.71, "recall": 0.40}
+        metrics: ClassVar[dict] = {"roc_auc": 0.71, "recall": 0.40}
         holdout = _bootstrap_frame()
 
     # A full loop starts with no canary running, like a fresh deployment.
