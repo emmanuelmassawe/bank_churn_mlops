@@ -1131,12 +1131,15 @@
 
       // A same-origin fetch that returns 404 came from the static host, not the
       // API. Say so plainly instead of reporting "HTTP 404".
+      //
+      // Kept to one short sentence: this string is interpolated into a <p> with
+      // no white-space handling, so a wrapped multi-line literal rendered as a
+      // sentence cut off mid-word in the browser. The detail lives in the tips
+      // below, as separate elements that wrap properly.
       const CONFIG_HINT = API_BASE_URL
         ? null
-        : "No API is configured for this page. This looks like a static deploy " +
-          "(for example Vercel) with no backend attached. Set " +
-          "window.CHURN_API_BASE_URL in a <script> before this one, or serve " +
-          "the app from FastAPI at /ui/, which bundles this page with the API.";
+        : "No API is configured for this page — it is a static deploy with no " +
+          "backend attached.";
 
       /* ─── Form Submit ────────────────────────── */
       document
@@ -1236,9 +1239,22 @@
             <p>${result.message}</p>
           </div>
           <div class="tips">
-            <div class="tip"><i class="fas fa-plug"></i>The API could not be reached at
-              <code>${API_BASE_URL || location.origin}</code>. Make sure the FastAPI
-              server is running and reachable.</div>
+            ${
+              API_BASE_URL
+                ? `<div class="tip"><i class="fas fa-plug"></i>The API could not be
+                     reached at <code>${API_BASE_URL}</code>. Check that it is running
+                     and that it allows this origin.</div>`
+                : `<div class="tip"><i class="fas fa-plug"></i>This page is served
+                     statically by <code>${location.host}</code>, which has no API.
+                     The model is served separately.</div>
+                   <div class="tip"><i class="fas fa-terminal"></i>Run it locally:
+                     <code>python -m uvicorn api.app:app --port 8000</code> then open
+                     <code>http://localhost:8000/ui/</code> — FastAPI serves this same
+                     page with the API behind it.</div>
+                   <div class="tip"><i class="fas fa-link"></i>Or point this page at a
+                     running API by setting <code>window.CHURN_API_BASE_URL</code>
+                     before the app script.</div>`
+            }
           </div>`;
           area.scrollIntoView({ behavior: "smooth", block: "nearest" });
           return;
@@ -1289,11 +1305,11 @@
           </div>
           <div class="metric">
             <span class="metric-lbl">Active Member</span>
-            <span class="metric-val">${payload.is_active_member ? "Yes" : "No"}</span>
+            <span class="metric-val">${payload.IsActiveMember ? "Yes" : "No"}</span>
           </div>
           <div class="metric">
             <span class="metric-lbl">Satisfaction</span>
-            <span class="metric-val">${payload.satisfaction_score} / 5</span>
+            <span class="metric-val">${payload.Satisfaction_Score} / 5</span>
           </div>
         </div>
 

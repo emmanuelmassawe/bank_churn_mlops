@@ -127,3 +127,42 @@ def test_script_tags_are_well_formed(html: str):
     for match in re.finditer(r"<script(?![^>]*src=)[^>]*>(.*?)</script>", html, re.S):
         body = match.group(1)
         assert body.count("`") % 2 == 0, "unbalanced template literal backticks"
+
+
+def test_every_payload_field_the_result_uses_exists_in_the_payload(html: str):
+    """The result panel read `payload.is_active_member` and `payload.satisfaction_score`.
+
+    Neither exists: the payload is built with the API's names, `IsActiveMember`
+    and `Satisfaction_Score`. Both rendered as "undefined" — `Active Member: No`
+    for a customer who is active, and `Satisfaction undefined / 5`. A wrong key
+    in a template literal is invisible until someone reads the panel.
+    """
+    import json
+    import re
+
+    payload_block = re.search(r"const payload = \{(.*?)\n          \};", html, re.S)
+    assert payload_block, "could not find the payload literal"
+    keys = set(re.findall(r"^\s+([A-Za-z_]+):", payload_block.group(1), re.M))
+    assert keys, "could not parse the payload keys"
+
+    used = set(re.findall(r"payload\.([A-Za-z_]+)", html))
+    missing = used - keys
+    assert not missing, (
+        f"the result panel reads {sorted(missing)}, which the payload does not "
+        f"define (keys: {sorted(keys)}); these render as 'undefined'"
+    )
+    json.dumps(sorted(keys))  # keys must be plain identifiers, not computed
+
+
+def test_the_error_text_is_one_short_sentence(html: str):
+    """The interpolated hint must not wrap: it is placed in a <p> with no
+    white-space handling, so a multi-line literal rendered cut off mid-word."""
+    start = html.index("const CONFIG_HINT")
+    block = html[start : start + 700]
+    literal = re.findall(r'"([^"]*)"', block)
+    joined = "".join(part for part in literal if len(part) > 20)
+    assert joined, "CONFIG_HINT has no prose in it"
+    assert len(joined) < 200, (
+        "CONFIG_HINT is a single <p>; keep it to one sentence and move the detail "
+        "into the tips block, which wraps properly"
+    )

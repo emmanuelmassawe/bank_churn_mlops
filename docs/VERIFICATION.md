@@ -946,3 +946,78 @@ The Vercel side itself cannot be re-verified from here — `vercel.com` is outsi
 this sandbox's network allowlist (`curl` returns 000 while `github.com` returns
 200). The page was inspected through the fetch tool, which is how the form was
 confirmed to load while `/predict` was not reachable.
+
+---
+
+## Phase 16 — the error message cut itself off, and two fields showed `undefined`
+
+Feedback on the deployed page after Phase 15:
+
+> No API is configured for this page. This looks like a static deploy (for
+> example Vercel) with no backend attached. Set window.CHURN_API_BASE_URL in a
+
+**It ended there.** The message was correct; the rendering was broken.
+
+### Why it cut off
+
+`CONFIG_HINT` was a multi-line string literal concatenated across four source
+lines, interpolated into a `<p>` with no `white-space` handling. The newlines in
+the source became the paragraph's text layout, and the sentence died mid-word at
+"in a". The information after it — `<script>`, `/ui/`, the command to run — never
+appeared.
+
+A long error message placed in a single element was the wrong shape regardless.
+Now:
+
+* the `<p>` carries **one short sentence**;
+* the detail moved into the tips block, as separate elements that wrap properly:
+  which host served the page, the exact `uvicorn` command, the `/ui/` URL, and
+  the `CHURN_API_BASE_URL` option.
+
+### Two more `undefined`s, found by rendering the page
+
+Rendering the *success* path in jsdom showed the result panel printing
+
+```
+Active Member No          Satisfaction undefined / 5
+```
+
+The panel read `payload.is_active_member` and `payload.satisfaction_score`. The
+payload is built with the API's names — `IsActiveMember`, `Satisfaction_Score` —
+so both lookups returned `undefined`. A customer who *is* active was shown as
+**No**, and the satisfaction score was blank.
+
+That is the same class of defect as Phase 15's invented probability: a wrong key
+in a template literal renders silently and nobody notices until they read it.
+
+### Rendered output, three paths, in jsdom
+
+```
+static host, 404        "No API is configured for this page — it is a static
+                         deploy with no backend attached. This page is served
+                         statically by …vercel.app, which has no API. … Run it
+                         locally: python -m uvicorn api.app:app --port 8000
+                         then open http://localhost:8000/ui/ …"
+
+API, 0.29857            "Low Churn Risk … Churn Probability 29.9% … Active
+                         Member No  Satisfaction 3 / 5 …"
+
+API, 0.618062           "High Churn Risk … Churn Probability 61.8% …"
+```
+
+`29.9%` and `61.8%` are the numbers the API returned — not `0.7`/`0.3`.
+
+### Guards
+
+`tests/unit/test_static_deploy.py` now also asserts that **every `payload.*`
+reference in the page exists in the payload literal**, and that `CONFIG_HINT`
+stays under 200 characters. Reverting either field name fails the suite.
+
+```
+pytest   286 passed
+ruff     All checks passed!
+```
+
+Still **NOT VERIFIED**: the Vercel deployment itself. `vercel.com` is outside this
+sandbox's allowlist; the page is exercised in jsdom, which is not a browser but
+does catch wrong keys, broken template literals and scope errors.
