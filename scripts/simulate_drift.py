@@ -22,6 +22,7 @@ import logging
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -96,17 +97,26 @@ def simulate(
     store = store or make_store()
     now = time.time()
     frame = df[FEATURES]
+
+    # Score with the *deployed* model whenever we have one. Deriving the
+    # probability from the label (as this simulator used to) leaks the target:
+    # it made live ROC-AUC exactly 1.0 and hid the concept drift the demo is
+    # meant to show.
+    probabilities: list[float] | None = None
     if model is not None:
         with contextlib.suppress(Exception):
-            _raw(model).predict_proba(frame)[:, 1]
-    else:
-        pass
+            probabilities = [float(p) for p in np.asarray(_raw(model).predict_proba(frame))[:, 1]]
+            logger.info("scored %d rows with the served model", len(probabilities))
 
     records = []
-    # itertuples renames columns with spaces, so use plain row dicts.
     for i, (_, row) in enumerate(df.iterrows()):
         features = {f: row[f] for f in FEATURES}
-        probability = float(np.clip(0.15 + 0.5 * row["Exited"] + rng.normal(0, 0.08), 0, 1))
+        if probabilities is not None:
+            probability = probabilities[i]
+        else:
+            # Crude stand-in when no model is available. Recorded as a
+            # synthetic score, never as a real prediction.
+            probability = float(np.clip(0.15 + 0.5 * bool(row["Exited"]), 0, 1))
         labelled = rng.random() < label_fraction
         records.append(
             PredictionRecord(
@@ -127,14 +137,11 @@ def simulate(
     return written
 
 
-def _raw(model):
-    """Unwrap an MLflow PyFuncModel to the sklearn estimator."""
-    if hasattr(model, "get_raw_model"):
-        try:
-            return model.get_raw_model()
-        except Exception:
-            return model
-    return model
+def _raw(model: Any) -> Any:
+    """Unwrap a PyFuncModel to the sklearn estimator it wraps."""
+    from api.inference import raw_estimator
+
+    return raw_estimator(model)
 
 
 def _load_champion():

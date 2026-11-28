@@ -1,0 +1,122 @@
+[
+  {
+    "hardware": "Intel(R) Xeon(R) Processor @ 2.60GHz (2 vCPU) / Linux 6.1.158+",
+    "timestamp": "2026-11-28T15:11:19+00:00",
+    "url": "http://localhost:8013",
+    "requests": 500,
+    "concurrency": 1,
+    "ok": 500,
+    "error_rate": 0.0,
+    "throughput_rps": 53.9,
+    "latency_ms": {
+      "mean": 17.33,
+      "p50": 16.35,
+      "p95": 24.05,
+      "p99": 26.24,
+      "max": 29.74
+    },
+    "status_codes": {
+      "200": 500
+    }
+  },
+  {
+    "hardware": "Intel(R) Xeon(R) Processor @ 2.60GHz (2 vCPU) / Linux 6.1.158+",
+    "timestamp": "2026-11-28T15:11:26+00:00",
+    "url": "http://localhost:8013",
+    "requests": 800,
+    "concurrency": 8,
+    "ok": 800,
+    "error_rate": 0.0,
+    "throughput_rps": 109.8,
+    "latency_ms": {
+      "mean": 68.2,
+      "p50": 66.07,
+      "p95": 89.57,
+      "p99": 114.39,
+      "max": 255.51
+    },
+    "status_codes": {
+      "200": 800
+    }
+  },
+  {
+    "hardware": "Intel(R) Xeon(R) Processor @ 2.60GHz (2 vCPU) / Linux 6.1.158+",
+    "timestamp": "2026-11-28T15:11:36+00:00",
+    "url": "http://localhost:8013",
+    "requests": 1000,
+    "concurrency": 32,
+    "ok": 1000,
+    "error_rate": 0.0,
+    "throughput_rps": 101.6,
+    "latency_ms": {
+      "mean": 294.54,
+      "p50": 285.86,
+      "p95": 441.38,
+      "p99": 587.69,
+      "max": 725.38
+    },
+    "status_codes": {
+      "200": 1000
+    }
+  },
+  {
+    "hardware": "Intel(R) Xeon(R) Processor @ 2.60GHz (2 vCPU) / Linux 6.1.158+",
+    "timestamp": "2026-11-28T15:11:50+00:00",
+    "url": "http://localhost:8013",
+    "requests": 500,
+    "concurrency": 1,
+    "ok": 500,
+    "error_rate": 0.0,
+    "throughput_rps": 49.8,
+    "latency_ms": {
+      "mean": 19.2,
+      "p50": 17.86,
+      "p95": 26.51,
+      "p99": 29.71,
+      "max": 56.18
+    },
+    "status_codes": {
+      "200": 500
+    }
+  },
+  {
+    "hardware": "Intel(R) Xeon(R) Processor @ 2.60GHz (2 vCPU) / Linux 6.1.158+",
+    "timestamp": "2026-11-28T15:11:58+00:00",
+    "url": "http://localhost:8013",
+    "requests": 800,
+    "concurrency": 8,
+    "ok": 800,
+    "error_rate": 0.0,
+    "throughput_rps": 104.1,
+    "latency_ms": {
+      "mean": 72.1,
+      "p50": 68.52,
+      "p95": 113.5,
+      "p99": 140.15,
+      "max": 179.52
+    },
+    "status_codes": {
+      "200": 800
+    }
+  },
+  {
+    "hardware": "Intel(R) Xeon(R) Processor @ 2.60GHz (2 vCPU) / Linux 6.1.158+",
+    "timestamp": "2026-11-28T15:12:08+00:00",
+    "url": "http://localhost:8013",
+    "requests": 1000,
+    "concurrency": 32,
+    "ok": 1000,
+    "error_rate": 0.0,
+    "throughput_rps": 97.9,
+    "latency_ms": {
+      "mean": 305.7,
+      "p50": 299.46,
+      "p95": 463.77,
+      "p99": 588.11,
+      "max": 666.72
+    },
+    "status_codes": {
+      "200": 1000
+    }
+  }
+]

@@ -17,6 +17,7 @@ rollout state is cached with a TTL.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import time
@@ -35,6 +36,21 @@ from src import config
 logger = logging.getLogger("churn.api")
 
 
+def _tune_for_serving(model) -> object:
+    """Set ``n_jobs=1`` on the forest: thread fan-out costs more than it saves.
+
+    Measured on the demo model (100 trees, max_depth 10), one row:
+    ``n_jobs=-1`` 28.3 ms vs ``n_jobs=1`` 11.5 ms. The joblib thread pool is
+    pure overhead for a single row, and with several uvicorn workers the pools
+    also fight over the same cores.
+    """
+    with contextlib.suppress(Exception):
+        estimator = model.get_raw_model() if hasattr(model, "get_raw_model") else model
+        estimator.set_params(classifier__n_jobs=1)
+        logger.info("serving n_jobs=1 for lower single-row latency")
+    return model
+
+
 def load_models() -> bool:
     """Load champion (+ challenger if present) from the registry.
 
@@ -51,13 +67,13 @@ def load_models() -> bool:
         champion_uri = os.getenv(
             "MODEL_URI", f"models:/{config.MODEL_NAME}@{config.CHAMPION_ALIAS}"
         )
-        registry.champion = mlflow.pyfunc.load_model(champion_uri)
+        registry.champion = _tune_for_serving(mlflow.pyfunc.load_model(champion_uri))
         registry.champion_version = _as_version(_alias_version(config.CHAMPION_ALIAS))
         registry.loaded_at = time.time()
 
         try:
             challenger_uri = f"models:/{config.MODEL_NAME}@{config.CHALLENGER_ALIAS}"
-            registry.challenger = mlflow.pyfunc.load_model(challenger_uri)
+            registry.challenger = _tune_for_serving(mlflow.pyfunc.load_model(challenger_uri))
             registry.challenger_version = _as_version(_alias_version(config.CHALLENGER_ALIAS))
         except Exception:
             registry.challenger = None

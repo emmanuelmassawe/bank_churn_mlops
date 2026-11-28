@@ -142,6 +142,7 @@ def train(
     register: bool = True,
     set_champion: bool = False,
     alias: str = config.CHALLENGER_ALIAS,
+    frame: pd.DataFrame | None = None,
 ) -> TrainResult:
     """Train, evaluate, log and (optionally) register a model.
 
@@ -158,7 +159,11 @@ def train(
     setup_mlflow()
     mlflow.set_experiment(config.EXPERIMENT_NAME)
 
-    df = load_dataset(data_path)
+    # ``frame`` lets the cold path train on bootstrap data *plus* labelled
+    # production traffic. Without it a retrain would fit the same rows with the
+    # same seed and produce a byte-identical model -- a no-op that would still
+    # pass a naive gate.
+    df = load_dataset(data_path) if frame is None else frame.reset_index(drop=True)
     x_train, x_val, y_train, y_val, holdout = split_data(df)
     logger.info("split: train=%s val=%s holdout=%s", x_train.shape, x_val.shape, holdout.shape)
 
@@ -195,6 +200,7 @@ def train(
                 "git_sha": git_sha(),
                 "data_hash": data_hash(df),
                 "n_rows": str(len(df)),
+                "data_source": "bootstrap+production" if frame is not None else "bootstrap",
                 "churn_rate": f"{df[TARGET].mean():.4f}",
             }
         )

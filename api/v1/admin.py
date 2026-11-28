@@ -16,12 +16,14 @@ router = APIRouter(tags=["admin"], dependencies=[Depends(require_admin)])
 
 
 def _cache(request: Request) -> RolloutStateCache:
-    from api.deps import get_store
-    from src import config
 
     cache = getattr(request.app.state, "rollout_cache", None)
     if cache is None:
-        cache = RolloutStateCache(get_store(), ttl=config.ROLLOUT_STATE_TTL_SECONDS)
+        # Share the process-wide cache so orchestration invalidating it is seen
+        # here immediately (otherwise a canary change would take a TTL to apply).
+        from api.deps import get_rollout_cache
+
+        cache = get_rollout_cache()
         request.app.state.rollout_cache = cache
     return cache
 

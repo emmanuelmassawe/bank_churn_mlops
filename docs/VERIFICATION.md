@@ -288,3 +288,97 @@ signal reporting, serialisation).
   every request.
 - The full HTML report is written **only when an alert fires**; JSON always.
 - `MIN_WINDOW_SIZE` prevents computing an expensive report on a tiny window.
+
+---
+
+## Phase 4/5 — Retrain, shadow, canary, promote, auto-rollback
+
+### The full loop, measured end to end
+
+Fresh MLflow DB and prediction log, champion bootstrapped, then drift injected
+with `scripts/simulate_drift.py --mode covariate`. Every number below came out of
+the run.
+
+**1. Detection.** `python -m src.cli monitor` →
+`data_drift_share 0.444` on `[Age, Balance, EstimatedSalary, Geography]`,
+`prediction_psi 0.411`, live `recall 0.399` against a `0.384` baseline.
+
+**2. Retrain + gate + shadow.** `python -m src.cli cycle --force`:
+
+```
+status: canary | challenger v6 -> champion v1
+gate: {"passed": true, "reasons": ["all guardrails satisfied"]}
+shadow: {"n_requests": 800, "agreement_rate": 0.8612,
+         "champion_mean_probability": 0.2487, "challenger_mean_probability": 0.2575,
+         "mean_abs_delta": 0.1388, "ready": true}
+canary_started: step 0 -> 5.0%
+```
+
+**3. Canary ladder over live HTTP traffic** (400 + 4x250 requests at
+`/v1/predict`):
+
+| step | canary % | action |
+|---|---|---|
+| 1 | 5 → 25 | advance |
+| 2 | 25 → 50 | advance |
+| 3 | 50 → 100 | advance |
+| 4 | 100 | **promote** |
+
+Traffic split verified from the prediction log, not from the config: of the last
+600 served rows at 5%, **568 champion / 32 challenger = 5.3%**.
+
+**4. Promotion.** `{'champion': 6, 'challenger': 6, 'previous_champion': 1}` —
+and the API picked it up without a restart.
+
+**5. Auto-rollback, driven through the real code path.** A canary window was
+seeded with 100 labelled champion rows (recall 1.0) and 100 labelled challenger
+rows (recall 0.0), zero HTTP errors, so *only* the recall signal could catch it:
+
+```
+ERROR src.orchestration rolling back: live recall fell 100.0% (0.000 vs 1.000)
+INFO  src.registry      rollback: champion -> 1 (was 6)
+action: rollback | recall_drop: 1.0
+aliases: {'champion': 1, 'challenger': 6, 'previous_champion': 1}
+routing: [('off', 0.0, '1')]
+```
+
+Four defects found by running this, none by the tests:
+
+| Defect | Symptom | Fix |
+|---|---|---|
+| **label leak in the simulator** | live `roc_auc` exactly 1.0 and `recall 0.97`; concept drift could never be detected | score with the served model instead of deriving `p` from `Exited` |
+| **retrain was a no-op** | retraining reproduced the champion bit-for-bit (same rows, same seed), shadow showed `mean_abs_delta 0.0` | train on bootstrap **+ labelled production** rows (`train(frame=...)`) |
+| **the ADR-001 fix was never on disk** | `/v1/predict` still returned `probability 0.0`; my earlier edit was lost | `raw_estimator()` in `api/inference.py`, plus a regression test |
+| **`n_jobs=-1` in serving** | 240 ms p50 per single-row request | `n_jobs=1` at load time: p50 **17.9 ms** |
+
+The canary ladder also produced a genuine semantic bug: rolling back on low
+agreement would revert every improved model, because a retrain *is supposed to*
+change predictions. `canary_verdict` now rolls back only on measured harm
+(challenger error rate, or measured recall drop) and merely holds on
+disagreement — with a test named after that reasoning.
+
+### Dataset and gate soundness
+
+`train(frame=...)` was added so a production retrain never silently reuses the
+bootstrap rows. The gate still compares on the **fixed holdout**, so the two
+models are always scored on identical rows.
+
+## Phase 6 — Measured performance
+
+`scripts/load_test.py`, uvicorn with 2 workers, this exact machine:
+**Intel(R) Xeon(R) Processor @ 2.60GHz (2 vCPU), Linux 6.1.158+**.
+
+| concurrency | p50 | p95 | p99 | throughput | errors |
+|---|---|---|---|---|---|
+| 1 | 17.86 ms | 26.51 ms | 29.71 ms | 49.8 req/s | 0 |
+| 8 | 68.52 ms | 113.50 ms | 140.15 ms | 104.1 req/s | 0 |
+| 32 | 299.46 ms | 463.77 ms | 588.11 ms | 97.9 req/s | 0 |
+
+Single worker, same machine, after the `n_jobs` fix: **15.14 ms p50** at
+concurrency 1 (was **240.64 ms** before). Raw runs are in
+`docs/measurements/latency.json`.
+
+Honest reading: throughput saturates near 100 req/s and p99 degrades badly past
+concurrency 8. The model is a 100-tree forest evaluating one row at a time under
+the GIL. The fix is batch endpoints (already available) or more replicas — not a
+bigger machine.

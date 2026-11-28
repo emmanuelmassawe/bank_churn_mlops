@@ -114,3 +114,71 @@ def test_set_persists_and_updates_cache():
 def test_empty_store_defaults_to_off():
     cache = RolloutStateCache(FakeStore(), ttl=60)
     assert cache.get().mode == "off"
+
+
+# --------------------------------------------------------------------------
+# Regression guard for ADR-001
+# --------------------------------------------------------------------------
+
+
+class _PyFuncStub:
+    """Mimics mlflow.pyfunc.PyFuncModel: has predict() but no predict_proba."""
+
+    def __init__(self, probabilities: list[float]) -> None:
+        self._probabilities = probabilities
+        self.raw_calls = 0
+
+    def get_raw_model(self):
+        self.raw_calls += 1
+        return _RawStub(self._probabilities)
+
+    def predict(self, frame):
+        return [int(p >= 0.5) for p in self._probabilities]
+
+
+class _RawStub:
+    def __init__(self, probabilities: list[float]) -> None:
+        self._probabilities = probabilities
+
+    def predict_proba(self, frame):
+        return [[1 - p, p] for p in self._probabilities]
+
+
+def test_positive_probability_unwraps_pyfunc_model():
+    """PyFuncModel exposes no predict_proba; without the unwrap every
+    probability silently collapsed to 0.0/1.0 and the canary comparison,
+    prediction drift and shadow agreement were all meaningless (ADR-001)."""
+    import pandas as pd
+
+    from api.inference import positive_probability
+
+    model = _PyFuncStub([0.13, 0.87])
+    probs = positive_probability(model, pd.DataFrame({"Age": [30, 40]}))
+
+    assert probs == [0.13, 0.87]
+    assert model.raw_calls == 1
+    assert all(0.0 < p < 1.0 for p in probs)
+
+
+def test_positive_probability_falls_back_to_predict_for_a_bare_estimator():
+    import pandas as pd
+
+    from api.inference import positive_probability
+
+    class Bare:
+        def predict(self, frame):
+            return [1, 0]
+
+    assert positive_probability(Bare(), pd.DataFrame({"Age": [1, 2]})) == [1.0, 0.0]
+
+
+def test_raw_estimator_is_the_single_implementation():
+    """The three call sites must delegate, not reimplement (they drifted once)."""
+    from api.inference import raw_estimator
+    from scripts.simulate_drift import _raw as sim_raw
+    from src.monitoring.decision import _raw as decision_raw
+
+    stub = _PyFuncStub([0.5])
+    assert type(raw_estimator(stub)) is _RawStub
+    assert type(decision_raw(stub)) is _RawStub
+    assert type(sim_raw(stub)) is _RawStub

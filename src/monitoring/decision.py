@@ -270,13 +270,10 @@ _REFERENCE_PROB_CACHE: dict[str, Any] = {}
 
 
 def _raw(model: Any) -> Any:
-    """Unwrap an MLflow PyFuncModel to the sklearn estimator (has predict_proba)."""
-    if hasattr(model, "get_raw_model"):
-        try:
-            return model.get_raw_model()
-        except Exception:
-            return model
-    return model
+    """Unwrap a PyFuncModel to the sklearn estimator it wraps."""
+    from api.inference import raw_estimator
+
+    return raw_estimator(model)
 
 
 def _reference_prob_cache():

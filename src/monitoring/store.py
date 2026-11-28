@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS rollout_state (
     champion_version   TEXT,
     updated_ts    REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kv (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS retrain_events (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     ts        REAL NOT NULL,
@@ -103,6 +107,10 @@ class PredictionStore(Protocol):
     def save_rollout_state(self, state: dict[str, Any]) -> None: ...
 
     def load_rollout_state(self) -> dict[str, Any] | None: ...
+
+    def save_rollout_ladder(self, ladder: dict[str, Any]) -> None: ...
+
+    def load_rollout_ladder(self) -> dict[str, Any] | None: ...
 
     def record_retrain_event(self, trigger: str, passed: bool, reason: str) -> None: ...
 
@@ -239,6 +247,19 @@ class SQLiteStore:
             "updated_ts": row[4],
         }
 
+    def save_rollout_ladder(self, ladder: dict[str, Any]) -> None:
+        """Persist canary-ladder metadata as JSON in the kv table."""
+        conn = self._conn()
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO kv (key, value) VALUES ('rollout_ladder', ?)",
+                (json.dumps(ladder),),
+            )
+
+    def load_rollout_ladder(self) -> dict[str, Any] | None:
+        row = self._conn().execute("SELECT value FROM kv WHERE key='rollout_ladder'").fetchone()
+        return json.loads(row[0]) if row else None
+
     def record_retrain_event(self, trigger: str, passed: bool, reason: str) -> None:
         conn = self._conn()
         with conn:
@@ -270,12 +291,16 @@ def make_store(database_url: str = "", sqlite_path: str = "") -> PredictionStore
 
     url = database_url or DATABASE_URL
     if url.startswith("postgres"):
+        # Deliberately loud: silently serving from a local SQLite file while the
+        # operator believes Postgres is in use hides a whole class of incidents.
         try:
             from src.monitoring.postgres import PostgresStore
-
-            return PostgresStore(url)
         except ImportError as exc:  # pragma: no cover
-            logger.warning("Postgres store unavailable (%s); falling back to SQLite", exc)
+            raise RuntimeError(
+                "DATABASE_URL is set to Postgres but psycopg is not installed. "
+                "Install the 'postgres' extra or unset DATABASE_URL."
+            ) from exc
+        return PostgresStore(url)
     return SQLiteStore(sqlite_path or SQLITE_PATH)
 
 

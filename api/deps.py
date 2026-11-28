@@ -111,3 +111,23 @@ def page_limit(limit: int = 100) -> int:
 def iter_chunks(items: list, size: int) -> Iterator[list]:
     for i in range(0, len(items), size):
         yield items[i : i + size]
+
+
+_ROLLOUT_CACHE: Any = None
+
+
+def get_rollout_cache() -> Any:
+    """Process-wide rollout-state cache, shared by the API and orchestration.
+
+    A single instance matters: if orchestration flipped the routing row but the
+    API kept reading a different cache, the canary would silently not start.
+    Orchestration calls ``.invalidate()`` after writing the row.
+    """
+    global _ROLLOUT_CACHE
+    if _ROLLOUT_CACHE is None:
+        from api.routing import RolloutStateCache
+        from src import config
+        from src.monitoring.store import make_store
+
+        _ROLLOUT_CACHE = RolloutStateCache(make_store(), ttl=config.ROLLOUT_STATE_TTL_SECONDS)
+    return _ROLLOUT_CACHE

@@ -31,11 +31,29 @@ def frame_from_rows(rows: list[dict[str, Any]]) -> pd.DataFrame:
     return frame
 
 
-def positive_probability(model: Any, frame: pd.DataFrame) -> list[float]:
-    """Probability of churn, falling back to 0/1 when proba is unavailable."""
-    if hasattr(model, "predict_proba"):
+def raw_estimator(model: Any) -> Any:
+    """Return the wrapped sklearn estimator when given an MLflow ``PyFuncModel``.
+
+    ``mlflow.pyfunc.PyFuncModel`` exposes only ``predict`` (hard labels). The churn
+    *probability* — which the response contract, the canary comparison and the
+    shadow agreement check all need — lives on the wrapped ``imblearn.Pipeline``,
+    reachable through ``get_raw_model()``. Without this unwrap every probability
+    silently becomes 0.0 or 1.0 (ADR-001).
+    """
+    if hasattr(model, "get_raw_model"):
         try:
-            proba = model.predict_proba(frame)
+            return model.get_raw_model()
+        except Exception:
+            return model
+    return model
+
+
+def positive_probability(model: Any, frame: pd.DataFrame) -> list[float]:
+    """Probability of churn, falling back to hard labels only as a last resort."""
+    estimator = raw_estimator(model)
+    if hasattr(estimator, "predict_proba"):
+        try:
+            proba = estimator.predict_proba(frame)
             return [float(p[1]) for p in proba]
         except Exception:
             logger.warning("predict_proba failed; falling back to predict()")

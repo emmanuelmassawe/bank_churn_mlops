@@ -3,7 +3,8 @@
 python -m src.cli train --bootstrap
 python -m src.cli monitor
 python -m src.cli retrain
-python -m src.cli cycle
+python -m src.cli cycle [--force]
+python -m src.cli canary-advance
 python -m src.cli promote | rollback | model-info
 """
 
@@ -62,12 +63,20 @@ def cmd_retrain(args: argparse.Namespace) -> int:
     return 0 if outcome.get("passed") else 20
 
 
-def cmd_cycle(_: argparse.Namespace) -> int:
-    from src.orchestration import run_full_cycle
+def cmd_cycle(args: argparse.Namespace) -> int:
+    from src.orchestration import run_retrain_and_rollout
 
-    result = run_full_cycle()
+    result = run_retrain_and_rollout(force=args.force)
     print(json.dumps(result, indent=2, default=str))
-    return 0
+    return 0 if result.get("status") not in {"error", "gate_failed"} else 20
+
+
+def cmd_canary_advance(_: argparse.Namespace) -> int:
+    from src.orchestration import advance_canary
+
+    result = advance_canary()
+    print(json.dumps(result, indent=2, default=str))
+    return 0 if result.get("action") != "rollback" else 30
 
 
 def cmd_promote(args: argparse.Namespace) -> int:
@@ -127,7 +136,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="ignore cooldown")
     p.set_defaults(func=cmd_retrain)
 
-    sub.add_parser("cycle", help="monitor -> retrain -> rollout").set_defaults(func=cmd_cycle)
+    p = sub.add_parser("cycle", help="monitor -> retrain -> gate -> shadow -> canary")
+    p.add_argument("--force", action="store_true", help="skip the drift check and cooldown")
+    p.set_defaults(func=cmd_cycle)
+
+    sub.add_parser(
+        "canary-advance", help="evaluate the canary window and step the ladder"
+    ).set_defaults(func=cmd_canary_advance)
 
     p = sub.add_parser("promote", help="promote @challenger to @champion")
     p.add_argument("--version", default=None)
