@@ -23,11 +23,26 @@ That is deliberate. CD and the optional integrations need these, set under
 | Secret | Used by | Required | What it is |
 |---|---|---|---|
 | `GITHUB_TOKEN` | `cd.yml` | automatic | Provided by GitHub; pushes the image to GHCR and attests provenance. |
-| `KUBECONFIG_STAGING` | `cd.yml` | yes, for deploys | Base64 of a kubeconfig with write access to the staging cluster. `cd.yml` fails with a clear message when it is absent. |
-| `KUBECONFIG_PRODUCTION` | `cd.yml` | yes, for deploys | Same, for production. Only used on a `v*` tag or a manual dispatch. |
+| `KUBECONFIG_STAGING` | `cd.yml` | only if you have a cluster | Base64 of a kubeconfig with write access to the staging cluster. |
+| `KUBECONFIG_PRODUCTION` | `cd.yml` | only if you have a cluster | Same, for production. Only used on a `v*` tag or a manual dispatch. |
 | `MLFLOW_TRACKING_USERNAME` | `ct.yml`, runtime | only for DagsHub/remote MLflow | Basic-auth user for the tracking server. |
 | `MLFLOW_TRACKING_PASSWORD` | `ct.yml`, runtime | only for DagsHub/remote MLflow | Token/password for the tracking server. |
 | `ADMIN_TOKEN` | runtime | yes, for admin API | Bearer token for `/v1/admin/*`. Without it those routes return 503 rather than being open. Set it in the cluster Secret, not here. |
+
+### Yes, this clones and runs with no secrets at all
+
+There is no cluster to deploy to, so deploys are **skipped, not failed**. Set the
+repository *variable* `DEPLOY_ENABLED=true` (Settings → Secrets and variables →
+Actions → Variables) when you do have one; until then `cd.yml` builds the image,
+scans it, and stops — a green pipeline that means something.
+
+A manually dispatched run always attempts the deploy, with a `dry_run` option
+that stops after the scan. So the full path is reachable and testable either way.
+
+The deploy renders the overlay with `kubectl kustomize` into `/tmp` and pins the
+image by digest there. It never edits `k8s/`; `kustomize edit` is not installed on
+the runner and would leave the checkout pinned to a digest that exists only in
+that run.
 
 Locally, copy `.env.example` to `.env`; nothing is read from a committed file.
 
