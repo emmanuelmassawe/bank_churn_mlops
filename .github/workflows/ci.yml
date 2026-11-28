@@ -113,6 +113,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/contracts.txt
           exit $rc
+
+      - name: Upload the contracts output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: contracts-output
+          path: /tmp/contracts.txt
       - name: Legacy aliases still work
         run: pytest tests/test_api.py -rA
       - name: Manifests stay consistent with the code
