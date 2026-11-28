@@ -38,6 +38,9 @@ from src.schema import COLUMNS_TO_DROP, FEATURES, TARGET
 
 logger = logging.getLogger(__name__)
 
+# DagsHub's UI hands out the URI without the `.mlflow` suffix; MLflow needs it.
+from src.tracking_uri import normalise_tracking_uri  # noqa: E402
+
 HOLDOUT_PATH = Path(config.MONITORING_DIR) / "holdout.parquet"
 
 
@@ -82,6 +85,7 @@ def setup_mlflow() -> None:
             "  export MLFLOW_TRACKING_URI=sqlite:///mlflow.db\n"
             "For DagsHub, set the DagsHub tracking URI plus credentials."
         )
+    uri = normalise_tracking_uri(uri)
     mlflow.set_tracking_uri(uri)
     for key in ("MLFLOW_TRACKING_USERNAME", "MLFLOW_TRACKING_PASSWORD"):
         if v := os.getenv(key):

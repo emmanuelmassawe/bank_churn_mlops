@@ -1224,7 +1224,7 @@
             console.error("Prediction failed:", error);
             let message = error.message;
             if (res && res.status === 404 && CONFIG_HINT) message = CONFIG_HINT;
-            verdict = { source: "error", message };
+            verdict = { source: "error", message, status: res ? res.status : 0 };
           } finally {
             btn.disabled = false;
             btn.innerHTML = `<i class="fas fa-brain"></i> Predict Churn Risk`;
@@ -1247,7 +1247,19 @@
           </div>
           <div class="tips">
             ${
-              API_BASE_URL
+              // 503 is not "unreachable": the API answered, and said it has no
+              // model. Telling the user to check that it is "running" sends them
+              // to the wrong place — it is running, and the body explains why it
+              // cannot predict.
+              result.status === 503
+                ? `<div class="tip"><i class="fas fa-cube"></i>The API at
+                     <code>${API_BASE_URL}</code> is running but has no model
+                     loaded, so it cannot answer predictions yet.</div>
+                   <div class="tip"><i class="fas fa-magnifying-glass"></i>Open
+                     <a href="${API_BASE_URL}/health" target="_blank" rel="noopener">
+                     /health</a> for the reason — usually the model registry is
+                     unreachable or its credentials are missing.</div>`
+                : API_BASE_URL
                 ? `<div class="tip"><i class="fas fa-plug"></i>The API could not be
                      reached at <code>${API_BASE_URL}</code>. Check that it is running
                      and that it allows this origin.</div>`

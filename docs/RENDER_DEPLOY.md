@@ -24,6 +24,19 @@ INFO champion bootstrapped
 Later boots skip all of it (`registry already has a champion; nothing to do`,
 about four seconds).
 
+## If the service already exists
+
+A Blueprint that adds a variable does not remove one that the service already
+has. If the deploy still reports a DagsHub 401 after applying it, the old value
+is still in place:
+
+1. Service → **Environment** → find `MLFLOW_TRACKING_URI`
+2. Set it to `sqlite:////data/mlflow.db` (or delete it and re-apply the blueprint)
+3. **Save** — Render redeploys automatically
+
+Check it took: `/health` should stop mentioning DagsHub. `/readyz` returns 200
+only once a model is loaded.
+
 ## Verify
 
 ```bash
@@ -49,22 +62,93 @@ The disk is what makes the registry survive. Without it Render's filesystem is
 ephemeral and the champion is retrained on every cold start — a working service
 that quietly forgets everything.
 
-## Using DagsHub instead
+## Using DagsHub as the registry
 
-If you want the registry on DagsHub, set all three:
+Your DagsHub repo `emmanuelmassawe200/bank_churn_mlops` already holds
+`bank-churn-model` **version 1** (status READY), so the model exists. Two things
+stop it from being served, and both are configuration.
+
+### 1. The tracking URI is missing its suffix
+
+| | |
+|---|---|
+| What the DagsHub UI copies | `https://dagshub.com/emmanuelmassawe200/bank_churn_mlops` |
+| What MLflow needs | `https://dagshub.com/emmanuelmassawe200/bank_churn_mlops.mlflow` |
+
+Without `.mlflow`, MLflow treats the URL as a plain web endpoint. Registry calls
+land on DagsHub's web app, which replies **401** with a body about browser
+tokens — so a wrong URL looks exactly like wrong credentials. `setup_mlflow()`
+now appends the suffix, but set it correctly anyway: the deployed service runs
+whatever is in the dashboard until it is redeployed on this code.
+
+### 2. Version 1 has no `champion` alias
+
+The API loads `models:/bank-churn-model@champion`. On DagsHub, version 1's
+**Aliases column is empty**, so the lookup fails even with valid credentials and
+a correct URI.
+
+You can recognise this one from the 503 body without opening DagsHub. MLflow
+reports a missing alias as `INVALID_PARAMETER_VALUE`, and a missing *model* as
+`RESOURCE_DOES_NOT_EXIST` — so if the message says **`INVALID_PARAMETER_VALUE`**,
+the registry was reached, the model is there, and it was simply never promoted:
+
+Fix it from the repo root, with a token that has write access:
+
+```bash
+export MLFLOW_TRACKING_URI=https://dagshub.com/emmanuelmassawe200/bank_churn_mlops.mlflow
+export MLFLOW_TRACKING_USERNAME=emmanuelmassawe200
+export MLFLOW_TRACKING_PASSWORD=<your DagsHub token>
+
+python -c "
+import mlflow
+from mlflow import MlflowClient
+mlflow.set_tracking_uri('$MLFLOW_TRACKING_URI')
+c = MlflowClient()
+c.set_registered_model_alias('bank-churn-model', 'champion', 1)
+c.set_registered_model_alias('bank-churn-model', 'challenger', 1)
+print(c.get_model_version_by_alias('bank-churn-model', 'champion'))
+"
+```
+
+The token needs **write** scope: setting an alias is a registry mutation. A
+read-only token fails here.
+
+### 3. Environment variables on the Render service
+
+| Key | Value |
+|---|---|
+| `MLFLOW_TRACKING_URI` | `https://dagshub.com/emmanuelmassawe200/bank_churn_mlops.mlflow` |
+| `MLFLOW_TRACKING_USERNAME` | `emmanuelmassawe200` |
+| `MLFLOW_TRACKING_PASSWORD` | the token (mark it **secret** in Render) |
+| `BOOTSTRAP_MODEL` | `0` |
+
+`BOOTSTRAP_MODEL=0` matters: with the registry present there is nothing to
+bootstrap, and training a local champion would **mask a broken DagsHub
+connection** behind a model that appears to work.
+
+### Verify
+
+```bash
+curl https://<service>.onrender.com/health    # "status": "ok", "model_loaded": true
+curl https://<service>.onrender.com/readyz    # {"status":"ready","champion_version":"1"}
+```
+
+If `/health` still reports 401, the token lacks write access or the URI is
+missing `.mlflow` — the message now says which.
+
+### sqlite is still the simpler option
+
+DagsHub needs three variables, a write-scoped token and an alias set by hand.
+The local registry needs one variable and no account:
 
 ```
-MLFLOW_TRACKING_URI=https://dagshub.com/<user>/<repo>.mlflow
-MLFLOW_TRACKING_USERNAME=<user>
-MLFLOW_TRACKING_PASSWORD=<token>
-BOOTSTRAP_MODEL=0
+MLFLOW_TRACKING_URI=sqlite:////data/mlflow.db
 ```
 
-`BOOTSTRAP_MODEL=0` because the registry already holds the model — bootstrapping
-would train a local one and mask a broken DagsHub connection behind a model that
-appears to work. If the token is wrong, `setup_mlflow()` now logs a warning
-naming the missing credentials at start-up rather than letting a bare 401 appear
-on the first request.
+and the container trains a first champion on boot. The trade is that the model
+lives on one disk instead of in a registry you can browse, and a second
+replica could not see it — which is exactly why the Kubernetes manifests mount
+the registry instead of bootstrapping.
 
 ## Free tier
 

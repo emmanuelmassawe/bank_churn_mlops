@@ -1105,3 +1105,132 @@ action, so the fix is committed and the steps are in `docs/RENDER_DEPLOY.md`, bu
 the running service still has the old configuration until it is re-applied. The
 container-level behaviour is covered by `tests/unit/test_render_deploy.py`, which
 checks the intent statically — not by a live redeploy.
+
+---
+
+## Phase 18 — the dashboard variable survived the blueprint
+
+```
+Prediction Unavailable
+HTTP 503: The API could not be reached at https://bank-churn-mlops-2jk5.onrender.com
+Check that it is running and that it allows this origin.
+```
+
+Two things in that message were wrong, and both are informative.
+
+### The API *was* reachable
+
+It answered 503 with a body. "Check that it is running" sent the user to restart
+a process that was already serving. A 503 from this API means the opposite of
+unreachable: it is up, and it has no model.
+
+### The DagsHub variable was still in place
+
+`/version` reported `git_sha: 7a41ea7` — which contains `render.yaml` — yet
+`/health` still said:
+
+```
+registered-models/alias failed with error code 401 != 200
+```
+
+So `MLFLOW_TRACKING_URI` was still the DagsHub URL. **A Blueprint that adds an
+environment variable does not remove one the service already has.** The dashboard
+value predated the blueprint and survived the apply, so every request kept
+failing against DagsHub.
+
+### Fixes
+
+1. `render.yaml` sets `sync: false` on `MLFLOW_TRACKING_URI`, so Render surfaces
+   the value in its sync prompt instead of quietly keeping the old one. It still
+   cannot unset a dashboard variable, so `docs/RENDER_DEPLOY.md` gained the
+   two-click reset — that is the step only the account owner can do.
+2. `_explain_load_failure()` turns a 401 into a message naming both fixes, with
+   the original error preserved. That string is what `/health`, `/readyz` and the
+   UI all display, so it has to carry the next step rather than the raw body.
+3. The UI distinguishes a 503 from an unreachable API, and links to `/health`.
+   The verdict carries the HTTP status so the two branches cannot be confused.
+
+### Verified
+
+```
+_explain_load_failure(real 401)   names MLFLOW_TRACKING_USERNAME and the sqlite path
+_explain_load_failure(no URI)     its own message, its own fix
+jsdom, 503                        "…is running but has no model loaded… Open /health"
+jsdom, status 0                   still "The API could not be reached at …"
+pytest                            306 passed
+```
+
+**NOT VERIFIED**: the redeploy. The variable has to be changed in the Render
+dashboard; the blueprint cannot do it. Until then the service will keep reporting
+the DagsHub 401 — correctly, and now with the fix in the message.
+
+---
+
+## Phase 19 — Why the deploy still returned 503 after the credentials were fixed
+
+### Symptom
+
+The 401 was gone, and in its place came a 503 whose body was a bare error code:
+
+```json
+{"type":"https://errors/churn/http/503",
+ "title":"Model not loaded. INVALID_PARAMETER_VALUE: Response: {'error_code': 'INVALID_PARAMETER_VALUE'}",
+ "status":503}
+```
+
+The title names no model, no alias, no fix. It reads like a malformed request.
+
+### Root cause
+
+The registered model `bank-churn-model` has a version 1 in `READY` state, but
+**no alias is attached to it**. The loader asks for
+`models:/bank-churn-model@champion`, and an alias that does not exist is what
+MLflow reports as `INVALID_PARAMETER_VALUE`.
+
+Reproduced against a throwaway sqlite registry (MLflow 3.18), which also showed
+that a missing *model* is a different error code — so the two cases are
+distinguishable and must not share a message:
+
+```
+models:/probe-model@nosuchalias     MlflowException  INVALID_PARAMETER_VALUE
+                                    "Registered model alias nosuchalias not found."
+models:/nonexistent-model@champion  MlflowException  RESOURCE_DOES_NOT_EXIST
+                                    "Registered Model with name=nonexistent-model not found"
+```
+
+The model page on DagsHub confirms the state: version 1, `READY`,
+`current_stage: "None"`, and an **empty Aliases column**.
+
+### Fixes
+
+1. `_explain_load_failure()` maps a missing alias — by message *or* by the bare
+   `INVALID_PARAMETER_VALUE` code that is all the container logged — onto a
+   message that names the alias, gives the command, and keeps the original
+   error. A 401 still goes to the credentials branch, so the two fixes cannot be
+   confused.
+2. `src/registry.py::_version_of()` no longer swallows every `MlflowException`.
+   It returned `None` for a 401 as readily as for an absent alias, which is how
+   a permissions failure can present as "this model was never promoted". Only
+   "alias not found" becomes `None`; everything else propagates.
+
+### Verified — end to end, against a real registry
+
+```
+registry, no alias   get_alias_versions()  {'champion': None, 'challenger': None, ...}
+load_models()        False, load_error names '@champion' and the promote command
+promote("1")         champion -> 1
+load_models()        load_error: None, champion_version: 1
+```
+
+The `loaded` flag stays `False` in that probe only because the stand-in model has
+no real feature schema, so `warm_up()` refuses it — `ready()` is
+`champion is not None and warm`. The artifact and alias resolution both work.
+
+```
+pytest                            323 passed
+ruff check + format               clean
+```
+
+**NOT VERIFIED**: the alias write on DagsHub itself. `dagshub.com` is not
+reachable from this sandbox (`curl` exits 35), so the promotion is the account
+owner's one command — and it needs a **write-scoped** token.
