@@ -590,3 +590,60 @@ $ pytest tests  -rs   (fresh clone, no data/, SKIP_MODEL_LOAD=1)
 ```
 
 A skipped test is an untested claim. This repository now has none.
+
+---
+
+## Phase 11 — CI is green on the real runner
+
+```
+OpenAPI and schema contracts   success
+Tests (Python 3.11)            success
+Secret scan                    success
+Lint and format                success
+Image builds and serves        success
+```
+
+This is the first point at which "it works in CI" is a fact rather than a claim.
+Getting there took six iterations, and every one of them was a real defect that
+local green tests had hidden.
+
+| # | failure | cause | fix |
+|---|---|---|---|
+| 1 | Secret scan | matched an env fallback and a guard test naming `REPLACE_ME` | tightened the pattern; two tests guard it in both directions |
+| 2 | Tests | `fail_under = 80` with real coverage at 72% | wrote 25 tests; 72% → 82% |
+| 3 | Tests | nine registry tests **skipping** in CI | generate a 2,000-row fixture; CI now fails on any skip |
+| 4 | Contracts | opaque `exit code 2` | added `::error::` annotations — the only channel that reads back here |
+| 5 | Contracts | **`ModuleNotFoundError: No module named 'src'`** | root `conftest.py` |
+| 6 | Contracts | last per-file `sys.path` hack imported `pipeline` as a top-level module | import `src.pipeline` |
+
+### The one worth writing down
+
+Failure 5 is the interesting one. `pytest` as a **console script** puts the *test
+file's* directory on `sys.path`, not the repository root. So `import src` failed
+on the runner — while passing locally under `python -m pytest`, which does put the
+root on the path.
+
+It had been invisible for months because eight test modules carried their own
+`sys.path.insert` and papered over it. The contracts job runs
+`tests/unit/test_schema.py` **first**, and that file was the one that did not.
+
+Two lessons, both now enforced by tests:
+
+1. **Green locally is not green.** The invocation differs, so the import path
+   differs. `conftest.py` makes the fix apply to every invocation, and a test
+   asserts no module reintroduces a private hack.
+2. **An unreadable failure is itself the bug.** Four cycles were spent on
+   `exit code 2` because the run log, job summary and artifact store were all
+   unreachable from this environment. It was only diagnosable once the failing
+   lines were surfaced as annotations. Diagnosability is part of the work, not an
+   afterthought.
+
+### Final local state
+
+```
+$ python -m pytest tests    -> 227 passed, 3 warnings in 19.94s
+$ pytest tests              -> 227 passed (console script, as CI runs it)
+$ ruff check                -> All checks passed!
+$ ruff format --check       -> all files formatted
+coverage                    -> 82%, gate is 80%
+```
