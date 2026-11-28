@@ -205,6 +205,31 @@ def test_a_503_is_explained_as_running_but_modelless(html: str):
     assert "/health" in block, "point the reader at the endpoint that has the reason"
 
 
+def test_the_health_tip_does_not_blame_a_registry_that_answered(html: str):
+    """A 503 with an INVALID_PARAMETER_VALUE body proves the registry was reached.
+
+    The tip used to say "usually the model registry is unreachable or its
+    credentials are missing", which is the opposite of what that error means and
+    sends the reader to re-check variables that already work.
+    """
+    block = html[html.index("result.status === 503") :][:1400]
+    assert "registry is\n                     unreachable" not in block
+    assert "promote" in block.lower(), "name the actual fix: nothing was promoted"
+
+
+def test_the_load_error_is_rendered_as_text_not_html(html: str):
+    """The API's diagnosis names a class of call and spans three lines.
+
+    Interpolated raw into a <p>, `<version>` parses as an unknown tag and
+    disappears, and the newlines collapse. The live /health body showed exactly
+    that truncation: set_registered_model_alias('bank-churn-model', 'champion', ).
+    """
+    assert "function escapeHtml" in html
+    assert "escapeHtml(result.message)" in html
+    # whitespace: pre-wrap is what keeps the newlines the message relies on.
+    assert "white-space: pre-wrap" in html
+
+
 def test_the_verdict_carries_the_http_status(html: str):
     """Without it showResult cannot tell a 404 from a 503."""
     assert re.search(r'verdict = \{ source: "error", message, status:', html)

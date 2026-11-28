@@ -1145,6 +1145,19 @@
         : "No API is configured for this page — it is a static deploy with no " +
           "backend attached.";
 
+      // The API's load error is a multi-line, plain-text diagnosis that names
+      // a class of call: set_registered_model_alias('model', 'alias', 1). It is
+      // interpolated into a <p>, where three things destroy it: `<version>` is
+      // parsed as an unknown HTML tag and vanishes, `&` in a class name starts
+      // an entity, and the newlines collapse into one run-on line.
+      function escapeHtml(value) {
+        return String(value ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
       /* ─── Form Submit ────────────────────────── */
       document
         .getElementById("churnForm")
@@ -1243,7 +1256,7 @@
           <div class="verdict warn">
             <span class="verdict-icon"><i class="fas fa-triangle-exclamation"></i></span>
             <h3>Prediction Unavailable</h3>
-            <p>${result.message}</p>
+            <p style="white-space: pre-wrap">${escapeHtml(result.message)}</p>
           </div>
           <div class="tips">
             ${
@@ -1255,10 +1268,12 @@
                 ? `<div class="tip"><i class="fas fa-cube"></i>The API at
                      <code>${API_BASE_URL}</code> is running but has no model
                      loaded, so it cannot answer predictions yet.</div>
-                   <div class="tip"><i class="fas fa-magnifying-glass"></i>Open
+                   <div class="tip"><i class="fas fa-magnifying-glass"></i>The API
+                     reached the model registry — it is this model that was never
+                     promoted to <code>@champion</code>. Run
+                     <code>python -m src.cli promote --version 1</code>, then reload.
                      <a href="${API_BASE_URL}/health" target="_blank" rel="noopener">
-                     /health</a> for the reason — usually the model registry is
-                     unreachable or its credentials are missing.</div>`
+                     /health</a> shows the registry's own words.</div>`
                 : API_BASE_URL
                 ? `<div class="tip"><i class="fas fa-plug"></i>The API could not be
                      reached at <code>${API_BASE_URL}</code>. Check that it is running

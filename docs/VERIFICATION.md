@@ -1234,3 +1234,58 @@ ruff check + format               clean
 **NOT VERIFIED**: the alias write on DagsHub itself. `dagshub.com` is not
 reachable from this sandbox (`curl` exits 35), so the promotion is the account
 owner's one command — and it needs a **write-scoped** token.
+
+---
+
+## Phase 20 — The diagnosis was right, the rendering destroyed it
+
+### Symptom
+
+With PR #12 deployed (`git_sha: 028c6e2`), `/health` returned the correct
+diagnosis, but its tail read:
+
+```
+set_registered_model_alias('bank-churn-model', 'champion', ).
+```
+
+The `<version>` placeholder was gone, and the three-line message was one run-on
+line. The UI, meanwhile, still said:
+
+> Open `/health` for the reason — usually the model registry is unreachable or
+> its credentials are missing.
+
+### Root causes
+
+1. **`<version>` is a placeholder written as an HTML tag.** `_explain_load_failure()`
+   returns plain text, but `showResult()` interpolated it into a `<p>` unescaped.
+   The browser parsed `<version>` as an unknown element and dropped it. Any
+   message containing `<`, `>` or `&` would be mangled the same way — including
+   the `&` in a class name.
+2. **Newlines collapse.** The message deliberately uses `\n` to set the promote
+   command on its own line; a `<p>` renders that as a space.
+3. **The tip contradicted the error.** An `INVALID_PARAMETER_VALUE` from the
+   registry proves the registry was reached. Blaming "unreachable … or its
+   credentials are missing" points at variables that are demonstrably working.
+
+### Fixes
+
+- `escapeHtml()` escapes `&`, `<`, `>`, `"`; the diagnosis renders through it, in
+  a `<p style="white-space: pre-wrap">`, so line breaks survive.
+- The 503 tip now says the registry *was* reached and the model was never
+  promoted to `@champion`, with the promote command inline.
+
+### Verified — jsdom, with the live error string
+
+```
+<input>version> preserved?      YES
+raw entity leaked?              no
+newlines preserved in DOM?      yes (p.textContent contains "\n  python -m src.cli …")
+rendered message                … set_registered_model_alias('bank-churn-model',
+                                'champion', <version>). Original error: …
+pytest                          325 passed
+ruff check + format             clean
+```
+
+**NOT VERIFIED**: the alias itself. It still does not exist on DagsHub; the UI is
+now telling the operator the truth about that, which is the limit of what this
+repo can fix on its own.
