@@ -238,6 +238,43 @@ python -m uvicorn api.app:app --host 0.0.0.0 --port 8000
 
 `python api/app.py` also works (it delegates to the same module on port 8000).
 
+Then open **http://localhost:8000/ui/** — FastAPI serves the demo UI itself, from
+the same origin, so `POST /predict` just works with no configuration.
+
+### The Vercel deployment is a UI-only demo
+
+https://bank-churn-mlops-beryl.vercel.app hosts the **form**, not the model.
+Submitting it returns *Prediction Unavailable* because there is no API behind
+that URL, and pressing the button tells you so.
+
+This is a deployment limitation, not a bug in the app:
+
+| | |
+|---|---|
+| Vercel serves | `front-end/` as static files (`vercel.json`) |
+| Vercel runs | nothing. `api/` is the Python package path, not a function directory |
+| The API lives in | the container image / `k8s/`, or your laptop |
+
+To make the hosted form predict, point it at a running API by adding one line
+above the app's `<script>` block:
+
+```html
+<script>
+  window.CHURN_API_BASE_URL = "https://your-api-host";
+</script>
+```
+
+and set `ALLOWED_ORIGINS=https://bank-churn-mlops-beryl.vercel.app` on that API
+(CORS defaults to `*`, which already allows it).
+
+Why not host the API on Vercel too? The serving path needs fastapi, pydantic,
+pandas, numpy, scikit-learn, scipy and mlflow — **238.5 MB measured**, against
+Vercel's 500 MB limit for Python functions, so it would fit. But it would boot
+with no model: the registry is `mlflow.db`, which is gitignored and empty, and a
+function instance cannot hold the ~547 MB of `mlruns/` artifacts. A deploy there
+would answer `/readyz` with 503 forever. The container path exists for this
+reason.
+
 **Retrain the model**
 
 Training needs the dataset at `data/customer-churn-Records.csv`. It is
