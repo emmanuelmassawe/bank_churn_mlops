@@ -318,3 +318,31 @@ def test_the_blueprint_does_not_silently_keep_a_stale_tracking_uri(render: dict)
         "MLFLOW_TRACKING_URI must set sync: false so a stale dashboard value is "
         "surfaced in the sync prompt instead of silently continuing to fail"
     )
+
+
+def test_bootstrap_adopts_an_unaliased_model_before_training_again():
+    """A registered model with no alias reads as "no model" to the loader.
+
+    Training again would work but is wasteful and unbounded on a free instance;
+    one alias write fixes the same problem. The order matters: adoption has to
+    come before the training branch, or a registry that already holds a good
+    model gets a redundant one.
+    """
+    source = BOOTSTRAP.read_text()
+    adopt_at = source.index("adopt_existing_version()")
+    train_at = source.index("from src.train_flow import train")
+    assert adopt_at < train_at, "adopt the existing version before training a new one"
+
+
+def test_bootstrap_survives_a_read_only_registry_token():
+    """A token without write scope cannot set an alias.
+
+    Training would fail on the same permission, so the container must still
+    boot and let /readyz report the truth, while the log names the real cause.
+    """
+    source = BOOTSTRAP.read_text()
+    block = source[source.index("adopt_existing_version()") :]
+    block = block[: block.index("if has_champion():")]
+    assert "except Exception" in block
+    assert "write" in block.lower()
+    assert "return 0" in block

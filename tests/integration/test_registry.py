@@ -166,3 +166,44 @@ def test_a_permission_error_is_not_swallowed_as_a_missing_alias(trained):
 
     with pytest.raises(MlflowException):
         registry_module._version_of(DeniedClient(), "champion")
+
+
+def test_adopting_an_unaliased_model_makes_it_servable(trained):
+    """A registered model with no alias is invisible to `models:/name@champion`.
+
+    That is the deployed state: version 1 exists and is READY, but nothing ever
+    pointed an alias at it. Adoption fixes it with one write and no retraining.
+    """
+    from src import config, registry
+
+    # Clear the champion the fixture promoted, to reproduce an unaliased model.
+    c = registry.client()
+    original = registry._version_of(c, config.CHAMPION_ALIAS)
+    c.delete_registered_model_alias(config.MODEL_NAME, config.CHAMPION_ALIAS)
+    assert registry._version_of(c, config.CHAMPION_ALIAS) is None
+
+    adopted = registry.adopt_existing_version()
+
+    assert adopted is not None
+    assert registry._version_of(c, config.CHAMPION_ALIAS) == adopted
+    # Idempotent: a second boot must not move the alias or fail.
+    assert registry.adopt_existing_version() is None
+
+    # Leave the fixture as it was, so test order cannot matter.
+    if original:
+        c.set_registered_model_alias(config.MODEL_NAME, config.CHAMPION_ALIAS, original)
+
+
+def test_adoption_returns_none_when_nothing_is_registered(trained, monkeypatch):
+    """An empty registry is not an error — there is simply nothing to adopt.
+
+    `config.MODEL_NAME` is read once at import, so setenv would be ignored and
+    the test would silently look at the model the fixture registered.
+    """
+    from src import config
+    from src import registry as registry_module
+
+    monkeypatch.setattr(config, "MODEL_NAME", "a-model-that-was-never-registered")
+
+    assert registry_module.existing_versions() == []
+    assert registry_module.adopt_existing_version() is None

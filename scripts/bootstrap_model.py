@@ -117,6 +117,33 @@ def main(argv: list[str] | None = None) -> int:
             LOGGER.info("registry already has a champion; nothing to do")
             return 0
 
+        # A registry can hold a good model with no alias on it — which is exactly
+        # what a loader asking for models:/name@champion sees as "no model".
+        # Adopting costs one alias write and no training, so try it first.
+        try:
+            from src.registry import adopt_existing_version
+
+            adopted = adopt_existing_version()
+        except Exception:
+            # Nearly always a read-only token. Falling through to training would
+            # fail on the same permission, so say what is actually wrong instead
+            # of reporting a training error.
+            LOGGER.exception(
+                "could not set the champion alias; the registry token needs write "
+                "access (setting an alias is a registry mutation). Skipping bootstrap. "
+                "Run this against the same registry with a write-scoped token:\n"
+                "  python -m src.cli promote --version <n>"
+            )
+            return 0
+
+        if adopted:
+            LOGGER.info("adopted existing version %s as champion", adopted)
+            return 0
+
+        if has_champion():
+            LOGGER.info("registry already has a champion; nothing to do")
+            return 0
+
         ensure_dataset()
 
         from src.train_flow import train
