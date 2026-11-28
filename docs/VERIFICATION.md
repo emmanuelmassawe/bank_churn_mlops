@@ -549,3 +549,44 @@ All checks passed! / all formatted
 
 197 tests, of which the **original 12 are untouched and passing** — the brief's
 hard constraint.
+
+---
+
+## Phase 10 — CI on a real runner
+
+Everything above was verified locally. This section is what happened when the
+same suite ran on GitHub Actions — which is the only way to know the CI file is
+not fiction.
+
+| job | first run | cause |
+|---|---|---|
+| Secret scan | **FAIL** | matched `ADMIN_TOKEN="${ADMIN_TOKEN:-...}"` (an env fallback) and a guard test naming `REPLACE_ME` |
+| Tests / Contracts | fail | see below |
+| Lint and format | pass | |
+| Image builds and serves | pass | |
+
+### The CI found two things I had wrong
+
+**1. The secret scan had false positives.** It failed on this repository — on an
+environment fallback and on a test that *names* the placeholder on purpose. A scan
+that cries wolf gets disabled, so the pattern was tightened (exclude `\${...}`
+references and `tests/`) rather than the check being removed. Two tests now guard
+it in both directions: it must pass here, and a planted literal token in a real
+file must still trip it. A check that can never fail is worse than no check.
+
+**2. Nine integration tests were being silently skipped in CI.** The registry
+fixture skipped with *"dataset missing — run `make data`"* because CI does not
+download a dataset. So `promotion` and `rollback` — the centre of the whole
+system — **were never exercised in CI**, and the job reported green for it.
+
+That is the same class of failure as the drift monitor: everything looks fine
+because the check never ran. Fixed by generating a synthetic fixture (2,000 rows)
+instead of skipping, and `ci.yml` now fails the build if any test reports
+`SKIPPED`. Verified on a clean clone of the branch with CI's environment:
+
+```
+$ pytest tests  -rs   (fresh clone, no data/, SKIP_MODEL_LOAD=1)
+199 passed, 3 warnings          # was: 190 passed, 9 skipped
+```
+
+A skipped test is an untested claim. This repository now has none.

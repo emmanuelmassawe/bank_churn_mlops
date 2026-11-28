@@ -55,7 +55,25 @@ jobs:
       - name: Install
         run: pip install -r requirements-dev.txt
       - name: Unit and integration tests
-        run: pytest tests -q --cov=src --cov=api --cov-report=term-missing
+        # No dataset is downloaded here on purpose: the suite generates its own
+        # fixtures. A skipped test would hide a whole layer (the registry tests
+        # once skipped and CI never touched MLflow at all), so any skip fails the
+        # build unless it is explicitly allowed below.
+        run: |
+          set -o pipefail
+          pytest tests -q -rs --cov=src --cov=api --cov-report=term-missing \
+            | tee /tmp/pytest.txt
+
+      - name: Fail if any test was skipped
+        if: success()
+        run: |
+          if grep -q "^SKIPPED" /tmp/pytest.txt; then
+            echo "::error::Tests were skipped — generate a fixture instead of skipping:"
+            grep "^SKIPPED" /tmp/pytest.txt
+            exit 1
+          fi
+          echo "no skips"
+
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@v4

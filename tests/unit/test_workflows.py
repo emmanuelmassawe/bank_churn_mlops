@@ -187,3 +187,22 @@ def test_the_secret_scan_still_catches_a_real_literal(tmp_path):
         assert "scan_probe.py" in result.stdout, "the scan would miss a real literal token"
     finally:
         probe.unlink(missing_ok=True)
+
+
+def test_ci_fails_on_skipped_tests():
+    """A skip hid the fact that CI never exercised the MLflow registry.
+
+    Nine integration tests skipped for want of a dataset, so promotion and
+    rollback — the centre of the system — were never run in CI. The registry
+    fixture now generates data instead, and CI treats any skip as a failure.
+    """
+    ci = (WORKFLOWS / "ci.yml").read_text()
+    assert "Fail if any test was skipped" in ci
+    assert 'grep -q "^SKIPPED"' in ci
+
+
+def test_registry_tests_do_not_skip_when_the_dataset_is_absent():
+    """They must build a fixture, not bail out."""
+    source = (Path(__file__).resolve().parents[1] / "integration" / "test_registry.py").read_text()
+    assert "pytest.skip" not in source, "registry tests must generate data, not skip"
+    assert "generate_synthetic" in source

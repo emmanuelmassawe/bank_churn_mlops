@@ -31,7 +31,13 @@ def trained(registry, tmp_path_factory):
 
     data = Path("data/customer-churn-Records.csv")
     if not data.exists():
-        pytest.skip("dataset missing — run `make data`")
+        # Generate a fixture instead of skipping. Skipping here meant CI never
+        # exercised the MLflow registry at all: the whole point of this file is
+        # to prove promotion and rollback work against a real registry.
+        from scripts.download_data import generate_synthetic
+
+        data = Path(tmp_path_factory.mktemp("data")) / "ci.csv"
+        generate_synthetic(2000, seed=11).to_csv(data, index=False)
 
     v1 = train(data_path=data, set_champion=True)
     v2 = train(data_path=data, params={"n_estimators": 30})
