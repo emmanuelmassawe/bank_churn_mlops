@@ -38,6 +38,58 @@ Locally, copy `.env.example` to `.env`; nothing is read from a committed file.
 
 ---
 
+## What this system does
+
+A churn model that notices when it has gone stale, retrains itself, and proves the
+new model is better before a customer sees it — or refuses to and keeps serving
+the old one.
+
+```
+drift detected → retrain → quality gate → shadow → canary 5→25→50→100% → promote
+                                                                ↘ regression → auto-rollback
+```
+
+- **Hot path** (milliseconds): validate → predict → log. Never waits for a retrain.
+- **Cold path** (scheduled): drift → decide → retrain → gate → shadow → canary.
+
+The result that justifies the design: **concept drift detected with data drift at
+0.000** — inputs unchanged, live recall fallen from 0.384 to 0.175. A monitor that
+only watches inputs would have reported "all clear" while the model missed most of
+the customers about to leave.
+
+## Documentation
+
+| document | for |
+|---|---|
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | C4 diagrams, the retrain sequence, hexagonal shape |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | 10 ADRs, each with the measurement that decided it |
+| [`RUNBOOK.md`](RUNBOOK.md) | what to do when it breaks, at 3 a.m. |
+| [`docs/API_DESIGN.md`](docs/API_DESIGN.md) | endpoints, contracts, versioning policy |
+| [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) | measured latency, and the 13.5x fix |
+| [`docs/COST.md`](docs/COST.md) | $0.000000071 per prediction; what actually costs money |
+| [`docs/DEMO.md`](docs/DEMO.md) | a 12-minute walkthrough |
+| [`docs/MWONGOZO_SW.md`](docs/MWONGOZO_SW.md) | the full guide in Swahili |
+| [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | every claim with the command and its output |
+| [`docs/INTERVIEW_NOTES.md`](docs/INTERVIEW_NOTES.md) | the bugs, the trade-offs, what I would not claim |
+
+## Honest limits
+
+Stated here rather than buried, because a portfolio project that only claims
+successes is not evidence of engineering judgement:
+
+- **Docker, kubectl and kind were not available** in the environment this was
+  built in. The Kubernetes manifests are statically checked (probe paths must
+  exist in the OpenAPI schema; CronJob commands must be real CLI subcommands) but
+  have **never been applied to a real cluster**. `docs/VERIFICATION.md` marks
+  every such step `NOT RUN HERE`.
+- **The data is synthetic.** It has the same shape as the customer-churn dataset,
+  but the metrics validate the pipeline, not the modelling.
+- **Performance was measured on 2 vCPU.** The shape of the curve transfers; the
+  absolute numbers do not.
+
+
+---
+
 ## Why I Built This
 
 Churn prediction is one of those problems that sounds simple on paper but gets messy the moment you leave the notebook. I wanted to go beyond training a model and actually understand what it takes to build something that could run reliably in a real environment — versioned data, reproducible training, a real serving layer, and automated deployment.
