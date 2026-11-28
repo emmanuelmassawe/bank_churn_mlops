@@ -147,12 +147,13 @@ def test_conftest_makes_the_repository_importable():
     """
     conftest = ROOT / "conftest.py"
     assert conftest.exists(), "conftest.py is required for `pytest` (console script) to import src"
-    assert "sys.path.insert" in conftest.read_text()
+    assert ("sys.path" + ".insert") in conftest.read_text()
 
     # And no test module should still need its own copy of the incantation.
+    marker = "sys.path" + ".insert"
     offenders = [
         p.relative_to(ROOT)
         for p in (ROOT / "tests").rglob("*.py")
-        if "sys.path.insert" in p.read_text()
+        if p.name != Path(__file__).name and marker in p.read_text()
     ]
     assert not offenders, f"per-file sys.path hacks are redundant now: {offenders}"
