@@ -14,6 +14,13 @@ from mlflow.exceptions import MlflowException
 
 from src import config
 
+# MlflowException.error_code normalises to the enum name as a plain string:
+#   get_model_version_by_alias(unknown alias) -> "INVALID_PARAMETER_VALUE"
+#   get_model_version_by_alias(unknown model) -> "RESOURCE_DOES_NOT_EXIST"
+# Comparing the name is what works across mlflow versions; the protobuf constants
+# are bare ints and do not compare equal to the string.
+_MISSING_CODES = {"INVALID_PARAMETER_VALUE", "RESOURCE_DOES_NOT_EXIST"}
+
 logger = logging.getLogger(__name__)
 
 
@@ -33,10 +40,52 @@ def _version_of(client_: MlflowClient, alias: str) -> str | None:
         mv = client_.get_model_version_by_alias(config.MODEL_NAME, alias)
         return mv.version
     except MlflowException as exc:
-        message = str(exc).lower()
-        if "not found" in message and "alias" in message:
+        # Two error codes mean "not there", and both are ordinary on a fresh
+        # registry: no such alias (INVALID_PARAMETER_VALUE) and no such model
+        # (RESOURCE_DOES_NOT_EXIST). Anything else — a 401 in particular — is a
+        # real fault and must not be reported as an absent champion.
+        if str(exc.error_code) in _MISSING_CODES:
             return None
         raise
+
+
+def existing_versions() -> list[str]:
+    """Version numbers registered for ``config.MODEL_NAME``, newest last.
+
+    Empty when the model has never been registered — that is not an error, it
+    just means there is nothing to adopt.
+    """
+    c = client()
+    try:
+        versions = c.search_model_versions(f"name='{config.MODEL_NAME}'")
+    except MlflowException:
+        return []
+    return sorted((mv.version for mv in versions), key=int)
+
+
+def adopt_existing_version() -> str | None:
+    """Point ``champion`` at the newest registered version, if there is one.
+
+    A registry can hold a perfectly good model with no alias on it — that is the
+    state a model lands in when someone registers it by hand instead of through
+    this pipeline, and it is indistinguishable from "no model" to a loader that
+    resolves ``models:/<name>@champion``.
+
+    This repairs that state without retraining, so it costs nothing and needs no
+    write beyond the one alias. Returns the adopted version, or None when there
+    was nothing to adopt or the alias already exists.
+    """
+    c = client()
+    if _version_of(c, config.CHAMPION_ALIAS) is not None:
+        return None
+    versions = existing_versions()
+    if not versions:
+        return None
+
+    target = versions[-1]
+    c.set_registered_model_alias(config.MODEL_NAME, config.CHAMPION_ALIAS, target)
+    logger.info("adopted version %s as champion", target)
+    return target
 
 
 def get_alias_versions() -> dict[str, str | None]:

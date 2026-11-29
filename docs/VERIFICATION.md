@@ -1234,3 +1234,120 @@ ruff check + format               clean
 **NOT VERIFIED**: the alias write on DagsHub itself. `dagshub.com` is not
 reachable from this sandbox (`curl` exits 35), so the promotion is the account
 owner's one command — and it needs a **write-scoped** token.
+
+---
+
+## Phase 20 — The diagnosis was right, the rendering destroyed it
+
+### Symptom
+
+With PR #12 deployed (`git_sha: 028c6e2`), `/health` returned the correct
+diagnosis, but its tail read:
+
+```
+set_registered_model_alias('bank-churn-model', 'champion', ).
+```
+
+The `<version>` placeholder was gone, and the three-line message was one run-on
+line. The UI, meanwhile, still said:
+
+> Open `/health` for the reason — usually the model registry is unreachable or
+> its credentials are missing.
+
+### Root causes
+
+1. **`<version>` is a placeholder written as an HTML tag.** `_explain_load_failure()`
+   returns plain text, but `showResult()` interpolated it into a `<p>` unescaped.
+   The browser parsed `<version>` as an unknown element and dropped it. Any
+   message containing `<`, `>` or `&` would be mangled the same way — including
+   the `&` in a class name.
+2. **Newlines collapse.** The message deliberately uses `\n` to set the promote
+   command on its own line; a `<p>` renders that as a space.
+3. **The tip contradicted the error.** An `INVALID_PARAMETER_VALUE` from the
+   registry proves the registry was reached. Blaming "unreachable … or its
+   credentials are missing" points at variables that are demonstrably working.
+
+### Fixes
+
+- `escapeHtml()` escapes `&`, `<`, `>`, `"`; the diagnosis renders through it, in
+  a `<p style="white-space: pre-wrap">`, so line breaks survive.
+- The 503 tip now says the registry *was* reached and the model was never
+  promoted to `@champion`, with the promote command inline.
+
+### Verified — jsdom, with the live error string
+
+```
+<input>version> preserved?      YES
+raw entity leaked?              no
+newlines preserved in DOM?      yes (p.textContent contains "\n  python -m src.cli …")
+rendered message                … set_registered_model_alias('bank-churn-model',
+                                'champion', <version>). Original error: …
+pytest                          325 passed
+ruff check + format             clean
+```
+
+**NOT VERIFIED**: the alias itself. It still does not exist on DagsHub; the UI is
+now telling the operator the truth about that, which is the limit of what this
+repo can fix on its own.
+
+---
+
+## Phase 21 — The service can repair an unaliased model itself
+
+### The observation that forced this change
+
+`/health` now states the cause correctly and in full:
+
+```
+Model 'bank-churn-model' exists but has no '@champion' alias …
+(set_registered_model_alias('bank-churn-model', 'champion', <version>))
+```
+
+Every word of that is true, and it still leaves the deploy **down** until a
+human acts. That is the wrong shape for a fix on a service that is meant to be
+self-healing — and the advice that produced the state was mine: I had told the
+operator to set `BOOTSTRAP_MODEL=0`.
+
+### Why that advice was wrong
+
+`BOOTSTRAP_MODEL=0` was chosen so a locally trained champion could never mask a
+broken DagsHub connection. The reasoning was sound; the remedy was not. The
+bootstrap's real job is not "train a model" — it is "make sure a servable
+champion exists". A registry holding versions with no alias is one alias write
+away from servable, and no training is needed to get there.
+
+### Change
+
+- `src/registry.py` gained `existing_versions()` and `adopt_existing_version()`:
+  adopt the newest registered version as `champion`, but only when no champion
+  exists already. Idempotent, one write, no training.
+- `scripts/bootstrap_model.py` tries adoption **before** the training branch, so a
+  registry that already holds a good model is never given a redundant one.
+- If adoption raises — a read-only token is the usual cause — the failure is
+  logged with that as the named cause and the container still boots, because
+  training would fail on the same permission and hiding it helps nobody.
+- `_version_of()` now keys on the error code rather than the message text. Both
+  `INVALID_PARAMETER_VALUE` (no such alias) and `RESOURCE_DOES_NOT_EXIST` (no
+  such model) mean "nothing there"; a 401 does not, and still propagates.
+
+### Verified — real registry, real script
+
+```
+versions                      [1]
+aliases before                {'champion': None, 'challenger': None, ...}
+adopt_existing_version()      1
+aliases after                 {'champion': 1, 'challenger': None, ...}
+adopt_existing_version()      None        (idempotent)
+
+scripts/bootstrap_model.py    exit 0
+  INFO aliases: {'champion': None, ...}
+  INFO adopted version 1 as champion
+
+pytest                        329 passed
+ruff check + format           clean
+```
+
+**NOT VERIFIED**: adoption against DagsHub — `dagshub.com` is unreachable from
+this sandbox. It needs a **write-scoped** token, because an alias is a registry
+mutation. That is why `docs/RENDER_DEPLOY.md` now says to leave
+`BOOTSTRAP_MODEL=1` instead of the `0` it said before.

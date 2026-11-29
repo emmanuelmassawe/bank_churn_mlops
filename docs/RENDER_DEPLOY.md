@@ -120,11 +120,18 @@ read-only token fails here.
 | `MLFLOW_TRACKING_URI` | `https://dagshub.com/emmanuelmassawe200/bank_churn_mlops.mlflow` |
 | `MLFLOW_TRACKING_USERNAME` | `emmanuelmassawe200` |
 | `MLFLOW_TRACKING_PASSWORD` | the token (mark it **secret** in Render) |
-| `BOOTSTRAP_MODEL` | `0` |
+| `BOOTSTRAP_MODEL` | `1` (the default — you do not need to set it) |
 
-`BOOTSTRAP_MODEL=0` matters: with the registry present there is nothing to
-bootstrap, and training a local champion would **mask a broken DagsHub
-connection** behind a model that appears to work.
+**Leave `BOOTSTRAP_MODEL` at `1`.** It is what lets the service repair itself:
+on a cold start it finds the registered versions, sees that none of them carries
+`@champion`, and adopts the newest one — one alias write, no retraining. With it
+set to `0` the service boots, reports the missing alias accurately in `/health`,
+and then sits there until a human runs a command.
+
+The one thing it will not do is **train**. If the registry is unreachable or the
+token is read-only, adoption fails, the failure is logged with its real cause,
+and the container still boots so `/readyz` can report it. Nothing is ever
+silently replaced by a locally trained model.
 
 ### Verify
 
