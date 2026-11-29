@@ -1351,3 +1351,68 @@ ruff check + format           clean
 this sandbox. It needs a **write-scoped** token, because an alias is a registry
 mutation. That is why `docs/RENDER_DEPLOY.md` now says to leave
 `BOOTSTRAP_MODEL=1` instead of the `0` it said before.
+
+---
+
+## Phase 22 — The alias existed, on a different model
+
+### Symptom
+
+Every previous phase treated the deploy as "the champion alias was never set".
+It had been set:
+
+```json
+GET /registered-models/alias?name=%20bank_churn_mlops&alias=champion
+{"model_version": {"name": " bank_churn_mlops", "version": "3",
+                   "aliases": ["champion"], "status": "READY"}}
+```
+
+### Root cause
+
+The registry holds **two** models, and the API asks for the wrong one:
+
+| Registered model | Versions | `champion` |
+|---|---|---|
+| `bank-churn-model` | 1 | none |
+| `" bank_churn_mlops"` — underscores, **leading space** | 1, 2, 3 | version 3 |
+
+`config.MODEL_NAME` defaults to `bank-churn-model`, so
+`models:/bank-churn-model@champion` resolves against a model that was never
+promoted, while the promoted one is never asked for. MLflow does not normalise
+registry names — the leading space is part of the identity — so these are simply
+three different models.
+
+The earlier read that "version 1 has no alias" was correct and incomplete: it
+described the model the API asks for, not the registry.
+
+### Change
+
+- `_explain_load_failure()` gained a `RESOURCE_DOES_NOT_EXIST` branch. A wrong
+  `MODEL_NAME` used to fall through to the alias message, whose remedy
+  (`promote`) cannot fix a name mismatch — it would have promoted a version of a
+  model the operator never trained.
+- `src/registry.py::existing_models()` lists registry names, and the failure
+  message quotes them verbatim (`repr`), because the leading space is the whole
+  point and a stripped name cannot be pasted into `MODEL_NAME`.
+- The hint is best effort: it runs inside an error path, so a second failure is
+  swallowed rather than allowed to replace the original message.
+- `docs/RENDER_DEPLOY.md` documents both models and both fixes: set `MODEL_NAME`
+  to the underscored name exactly, or promote `bank-churn-model` v1 and leave
+  `MODEL_NAME` unset.
+
+### Verified — real sqlite registry, leading space reproduced
+
+```
+existing_models()   [' bank_churn_mlops', 'bank-churn-model']
+message             No registered model is named 'bank_churn_mlops' on this
+                    tracking server … (registered names: ' bank_churn_mlops',
+                    'bank-churn-model')
+create_model(" bank_churn_mlops") then existing_models()
+                    contains ' bank_churn_mlops', not 'bank_churn_mlops'
+
+pytest              333 passed
+ruff check+format   clean
+```
+
+**NOT VERIFIED**: the fix on the live service. Both remedies are account-owner
+actions on Render and DagsHub, and `dagshub.com` is not writable from here.

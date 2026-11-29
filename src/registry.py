@@ -49,6 +49,21 @@ def _version_of(client_: MlflowClient, alias: str) -> str | None:
         raise
 
 
+def existing_models() -> list[str]:
+    """Every registered model name on the tracking server.
+
+    Used only to explain a failure: a wrong ``MODEL_NAME`` is indistinguishable
+    from an empty registry until you can see the names that are there. Registry
+    names are not normalised — " bank_churn_mlops" and "bank-churn-model" are
+    different models, so the leading space has to survive into the message.
+    """
+    c = client()
+    try:
+        return [rm.name for rm in c.search_registered_models()]
+    except MlflowException:
+        return []
+
+
 def existing_versions() -> list[str]:
     """Version numbers registered for ``config.MODEL_NAME``, newest last.
 
