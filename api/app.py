@@ -97,6 +97,24 @@ def load_models() -> bool:
         return False
 
 
+def _known_models_hint(wanted: str) -> str:
+    """Return " (registered names: a, b)" — or "" if the registry cannot be read.
+
+    Best effort on purpose: this runs inside an error path, so a second failure
+    here must never replace the original message with a confusing one.
+    """
+    try:
+        from src.registry import existing_models
+
+        names = [n for n in existing_models() if n != wanted]
+    except Exception:
+        return ""
+    if not names:
+        return ""
+    shown = ", ".join(repr(n) for n in names[:5])
+    return f" (registered names: {shown})"
+
+
 def _explain_load_failure(exc: BaseException) -> str:
     """Turn a registry failure into something an operator can act on.
 
@@ -131,6 +149,21 @@ def _explain_load_failure(exc: BaseException) -> str:
             "or set it directly with MlflowClient().set_registered_model_alias("
             f"'{model}', '{alias}', <version>). "
             "Original error: " + message
+        )
+
+    # A wrong MODEL_NAME is a different fault with a different fix, and the raw
+    # error ("Registered Model with name=X not found") invites the reader to
+    # create X rather than to point the API at what they already registered.
+    # Listing the names that do exist turns a dead end into a one-line fix.
+    model_missing = "resource_does_not_exist" in lowered or (
+        "registered model" in lowered and "not found" in lowered
+    )
+    if model_missing:
+        wanted = os.getenv("MODEL_NAME", config.MODEL_NAME)
+        return (
+            f"No registered model is named '{wanted}' on this tracking server, so "
+            "there is nothing to load. Set MODEL_NAME to a name that exists"
+            f"{_known_models_hint(wanted)}. Original error: " + message
         )
 
     if "401" in message or "unauthorized" in lowered or "authentication" in lowered:

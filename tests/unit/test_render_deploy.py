@@ -346,3 +346,61 @@ def test_bootstrap_survives_a_read_only_registry_token():
     assert "except Exception" in block
     assert "write" in block.lower()
     assert "return 0" in block
+
+
+def test_a_wrong_model_name_is_not_reported_as_a_missing_alias(monkeypatch):
+    """MODEL_NAME must not send the operator to create a model they already have.
+
+    The raw error says "Registered Model with name=X not found", which reads as
+    an instruction to register X. The likely truth is that X is a typo. The two
+    faults have different fixes, so they must not share a message.
+    """
+    from api.app import _explain_load_failure
+
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "https://dagshub.com/u/r.mlflow")
+    explained = _explain_load_failure(
+        Exception("RESOURCE_DOES_NOT_EXIST: Registered Model with name=bank_churn_mlops not found")
+    )
+    assert "MODEL_NAME" in explained
+    assert "promote" not in explained, "a wrong name is not a promotion problem"
+
+
+def test_the_name_hint_is_best_effort_and_never_masks_the_real_error(monkeypatch):
+    """This runs while already handling a failure, so it must not raise.
+
+    If the registry is unreachable, the second failure has to be swallowed and
+    the original message kept — a confusing replacement is worse than no hint.
+    """
+    import api.app as app_module
+
+    class Exploding:
+        @staticmethod
+        def existing_models():
+            raise RuntimeError("registry unreachable")
+
+    monkeypatch.setattr("src.registry.existing_models", Exploding.existing_models)
+
+    hint = app_module._known_models_hint("bank-churn-model")
+    assert hint == ""
+
+
+def test_the_name_hint_shows_names_verbatim_including_a_leading_space(monkeypatch):
+    """DagsHub holds " bank_churn_mlops" with a leading space.
+
+    Stripping it would print a name that cannot be pasted into MODEL_NAME, which
+    is the one thing the hint exists to make possible. The registry is stubbed
+    here so the assertion cannot depend on whatever a prior test left connected.
+    """
+    import api.app as app_module
+
+    monkeypatch.setattr(
+        "src.registry.existing_models",
+        lambda: [" bank_churn_mlops", "bank-churn-model"],
+    )
+
+    hint = app_module._known_models_hint("bank-churn-model")
+
+    assert hint == " (registered names: ' bank_churn_mlops')"
+    assert hint.strip() != " (registered names: 'bank_churn_mlops')", (
+        "stripping the name would produce something MODEL_NAME cannot be set to"
+    )

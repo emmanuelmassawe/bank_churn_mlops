@@ -64,9 +64,51 @@ that quietly forgets everything.
 
 ## Using DagsHub as the registry
 
-Your DagsHub repo `emmanuelmassawe200/bank_churn_mlops` already holds
-`bank-churn-model` **version 1** (status READY), so the model exists. Two things
-stop it from being served, and both are configuration.
+Your DagsHub repo `emmanuelmassawe200/bank_churn_mlops` holds **two** registered
+models, and they are easy to confuse:
+
+| Registered model | Versions | `champion` alias | This API uses it? |
+|---|---|---|---|
+| `bank-churn-model` (hyphens) | 1 | **none** | **yes** — this is `MODEL_NAME` |
+| `" bank_churn_mlops"` (underscores, **leading space**) | 1, 2, 3 | **version 3** | no |
+
+If you set the alias on `bank_churn_mlops`, nothing changes: the API never asks
+for that model. MLflow does not normalise registry names, so
+`bank_churn_mlops`, ` bank_churn_mlops` and `bank-churn-model` are three
+different models. Paste names; do not retype them.
+
+There are two ways to make the two agree — pick one.
+
+**Option A — point the API at the model you promoted.** Set `MODEL_NAME` to the
+underscored name **exactly**, including the leading space, quoting it in the
+Render dashboard:
+
+```
+MODEL_NAME=" bank_churn_mlops"
+```
+
+The alias already exists, so this needs no registry write. The catch is that the
+name carries a stray space, which is fragile to paste and easy to lose on a
+later edit.
+
+**Option B — promote the model the API already expects** (recommended, because
+it cleans up the mismatch instead of encoding it):
+
+```bash
+python -c "
+import mlflow
+from mlflow import MlflowClient
+mlflow.set_tracking_uri('https://dagshub.com/emmanuelmassawe200/bank_churn_mlops.mlflow')
+c = MlflowClient()
+c.set_registered_model_alias('bank-churn-model', 'champion', 1)
+print(c.get_model_version_by_alias('bank-churn-model', 'champion'))
+"
+```
+
+Then leave `MODEL_NAME` unset. Whichever you choose, the same token must have
+**write** scope.
+
+Two separate things stop the model from being served, and both are configuration.
 
 ### 1. The tracking URI is missing its suffix
 
@@ -83,9 +125,10 @@ whatever is in the dashboard until it is redeployed on this code.
 
 ### 2. Version 1 has no `champion` alias
 
-The API loads `models:/bank-churn-model@champion`. On DagsHub, version 1's
-**Aliases column is empty**, so the lookup fails even with valid credentials and
-a correct URI.
+The API loads `models:/bank-churn-model@champion`. On DagsHub, `bank-churn-model`
+has one version and its **Aliases column is empty** — the `champion` alias that
+does exist sits on the *other* model. So the lookup fails even with valid
+credentials and a correct URI.
 
 You can recognise this one from the 503 body without opening DagsHub. MLflow
 reports a missing alias as `INVALID_PARAMETER_VALUE`, and a missing *model* as

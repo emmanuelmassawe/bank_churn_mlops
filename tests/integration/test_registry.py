@@ -207,3 +207,24 @@ def test_adoption_returns_none_when_nothing_is_registered(trained, monkeypatch):
 
     assert registry_module.existing_versions() == []
     assert registry_module.adopt_existing_version() is None
+
+
+def test_a_leading_space_in_a_model_name_survives_the_lookup(trained):
+    """DagsHub holds " bank_churn_mlops" with a leading space, beside the real one.
+
+    MLflow does not normalise registry names, so a near-miss is a different
+    model. That is why MODEL_NAME must be pasted verbatim rather than retyped,
+    and why existing_models() reports the names unreformed.
+    """
+    from mlflow import MlflowClient
+
+    from src import registry
+
+    c = MlflowClient()
+    spaced = " bank_churn_mlops"
+    c.create_registered_model(spaced)
+
+    names = registry.existing_models()
+    assert spaced in names
+    # The reason it matters: the stripped name is a *different* model.
+    assert "bank_churn_mlops" not in names
