@@ -69,30 +69,15 @@ models, and they are easy to confuse:
 
 | Registered model | Versions | `champion` alias | This API uses it? |
 |---|---|---|---|
-| `bank-churn-model` (hyphens) | 1 | **none** | **yes** — this is `MODEL_NAME` |
-| `" bank_churn_mlops"` (underscores, **leading space**) | 1, 2, 3 | **version 3** | no |
+| `bank-churn-model` (hyphens) | 1 | **version 1** | **yes** — this is `MODEL_NAME` |
+| `" bank_churn_mlops"` (underscores, **leading space**) | 1, 2, 3 | version 3 | no |
 
-If you set the alias on `bank_churn_mlops`, nothing changes: the API never asks
-for that model. MLflow does not normalise registry names, so
-`bank_churn_mlops`, ` bank_churn_mlops` and `bank-churn-model` are three
-different models. Paste names; do not retype them.
+The alias on `bank-churn-model` is what makes the service serve predictions, and
+it is set. MLflow does not normalise registry names, so `bank_churn_mlops`,
+` bank_churn_mlops` and `bank-churn-model` are three different models: an alias
+on one of them does nothing for the others. Paste names; do not retype them.
 
-There are two ways to make the two agree — pick one.
-
-**Option A — point the API at the model you promoted.** Set `MODEL_NAME` to the
-underscored name **exactly**, including the leading space, quoting it in the
-Render dashboard:
-
-```
-MODEL_NAME=" bank_churn_mlops"
-```
-
-The alias already exists, so this needs no registry write. The catch is that the
-name carries a stray space, which is fragile to paste and easy to lose on a
-later edit.
-
-**Option B — promote the model the API already expects** (recommended, because
-it cleans up the mismatch instead of encoding it):
+If you ever need to move it:
 
 ```bash
 python -c "
@@ -105,8 +90,17 @@ print(c.get_model_version_by_alias('bank-churn-model', 'champion'))
 "
 ```
 
-Then leave `MODEL_NAME` unset. Whichever you choose, the same token must have
-**write** scope.
+Setting an alias is a registry mutation, so that token needs **write** scope.
+
+If you would rather serve the underscored model, set `MODEL_NAME` to its name
+**exactly**, leading space included, and quote it in the dashboard:
+
+```
+MODEL_NAME=" bank_churn_mlops"
+```
+
+That works only if the dashboard preserves the leading space — which is the
+reason the hyphenated model is the safer default.
 
 Two separate things stop the model from being served, and both are configuration.
 
